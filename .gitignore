@@ -1,0 +1,34 @@
+# Ambiente virtual
+.venv/
+venv/
+
+# Segredos e configurações reais
+.env
+placa/config.py
+simulador/config.py
+
+# Arquivos gerados pelo Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Banco de dados
+*.db
+*.db-journal
+*.sqlite
+*.sqlite3
+
+# Conteúdo gerado durante a execução
+dados/*
+relatorios/*
+backups/*
+
+# Manter as pastas no Git
+!dados/.gitkeep
+!relatorios/.gitkeep
+!backups/.gitkeep
+
+# Arquivos do VS Code e do Windows
+.vscode/
+.DS_Store
+Thumbs.db
