@@ -1,0 +1,1 @@
+"""Simulador de uma sonda BitDogLab do NetSonda."""
