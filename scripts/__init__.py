@@ -1,0 +1,1 @@
+"""Scripts administrativos e de automação do NetSonda."""
