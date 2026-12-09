@@ -1,0 +1,568 @@
+"""API REST do servidor central NetSonda.
+
+Este módulo disponibiliza os dados armazenados no SQLite para o painel,
+o bot do Telegram e os scripts de automação.
+
+Rotas implementadas:
+
+GET /api/status
+    Retorna o estado mais recente de cada alvo ativo.
+
+GET /api/incidentes
+    Retorna o histórico de quedas.
+
+GET /api/disponibilidade?dias=N
+    Calcula a disponibilidade percentual de cada alvo no período informado.
+
+A placa BitDogLab não utiliza esta API. Ela conversa exclusivamente com
+o servidor TCP por meio do protocolo de linhas JSON.
+"""
+
+from __future__ import annotations
+
+from contextlib import closing
+from datetime import datetime
+from datetime import timedelta
+from datetime import timezone
+from pathlib import Path
+from typing import Any
+
+from flask import Flask
+from flask import jsonify
+from flask import request
+
+from servidor.banco import conectar
+from servidor.banco import inicializar_banco
+
+
+LIMITE_MAXIMO_DIAS = 3650
+LIMITE_PADRAO_INCIDENTES = 100
+LIMITE_MAXIMO_INCIDENTES = 1000
+
+
+def agora_utc() -> datetime:
+    """Retorna o instante atual em UTC."""
+
+    return datetime.now(timezone.utc)
+
+
+def para_iso_utc(instante: datetime) -> str:
+    """Converte um datetime para texto ISO 8601 em UTC."""
+
+    if instante.tzinfo is None:
+        instante = instante.replace(tzinfo=timezone.utc)
+
+    return instante.astimezone(timezone.utc).isoformat()
+
+
+def converter_instante(instante: str) -> datetime:
+    """Converte um instante ISO 8601 do banco em datetime com fuso."""
+
+    instante_normalizado = instante.replace(
+        "Z",
+        "+00:00",
+    )
+
+    resultado = datetime.fromisoformat(
+        instante_normalizado
+    )
+
+    if resultado.tzinfo is None:
+        resultado = resultado.replace(
+            tzinfo=timezone.utc
+        )
+
+    return resultado.astimezone(timezone.utc)
+
+
+def validar_inteiro_positivo(
+    valor: str | None,
+    nome: str,
+    padrao: int,
+    limite_maximo: int,
+) -> int:
+    """Valida um parâmetro inteiro positivo recebido pela URL."""
+
+    if valor is None:
+        return padrao
+
+    try:
+        numero = int(valor)
+    except (TypeError, ValueError) as erro:
+        raise ValueError(
+            f"O parâmetro '{nome}' deve ser um número inteiro."
+        ) from erro
+
+    if numero <= 0:
+        raise ValueError(
+            f"O parâmetro '{nome}' deve ser maior que zero."
+        )
+
+    if numero > limite_maximo:
+        raise ValueError(
+            f"O parâmetro '{nome}' deve ser menor ou igual "
+            f"a {limite_maximo}."
+        )
+
+    return numero
+
+
+def consultar_status(
+    caminho_banco: str | Path | None = None,
+) -> list[dict[str, Any]]:
+    """Retorna a medição mais recente de cada alvo ativo."""
+
+    with closing(conectar(caminho_banco)) as conexao:
+        linhas = conexao.execute(
+            """
+            SELECT
+                a.id AS alvo_id,
+                a.nome AS alvo_nome,
+                a.tipo,
+                a.host,
+                a.porta,
+                a.caminho_http,
+                s.id AS sonda_id,
+                s.identificador AS sonda_identificador,
+                m.id AS medicao_id,
+                m.instante,
+                m.sucesso,
+                m.latencia_ms,
+                m.codigo_resposta,
+                m.detalhe
+            FROM alvos AS a
+            INNER JOIN sondas AS s
+                ON s.id = a.sonda_id
+            LEFT JOIN medicoes AS m
+                ON m.id = (
+                    SELECT m2.id
+                    FROM medicoes AS m2
+                    WHERE m2.alvo_id = a.id
+                    ORDER BY
+                        m2.instante DESC,
+                        m2.id DESC
+                    LIMIT 1
+                )
+            WHERE a.ativo = 1
+              AND s.ativa = 1
+            ORDER BY
+                s.identificador,
+                a.nome
+            """
+        ).fetchall()
+
+    resultado = []
+
+    for linha in linhas:
+        possui_medicao = linha["medicao_id"] is not None
+
+        if not possui_medicao:
+            estado = "desconhecido"
+            sucesso = None
+        elif bool(linha["sucesso"]):
+            estado = "online"
+            sucesso = True
+        else:
+            estado = "offline"
+            sucesso = False
+
+        resultado.append(
+            {
+                "alvo_id": linha["alvo_id"],
+                "alvo": linha["alvo_nome"],
+                "tipo": linha["tipo"],
+                "host": linha["host"],
+                "porta": linha["porta"],
+                "caminho_http": linha["caminho_http"],
+                "sonda_id": linha["sonda_id"],
+                "sonda": linha["sonda_identificador"],
+                "estado": estado,
+                "sucesso": sucesso,
+                "instante": linha["instante"],
+                "latencia_ms": linha["latencia_ms"],
+                "codigo_resposta": linha["codigo_resposta"],
+                "detalhe": linha["detalhe"],
+            }
+        )
+
+    return resultado
+
+
+def consultar_incidentes(
+    limite: int = LIMITE_PADRAO_INCIDENTES,
+    caminho_banco: str | Path | None = None,
+) -> list[dict[str, Any]]:
+    """Retorna os incidentes mais recentes."""
+
+    with closing(conectar(caminho_banco)) as conexao:
+        linhas = conexao.execute(
+            """
+            SELECT
+                i.id AS incidente_id,
+                i.inicio,
+                i.fim,
+                i.duracao_segundos,
+                i.motivo,
+                a.id AS alvo_id,
+                a.nome AS alvo_nome,
+                a.tipo,
+                s.id AS sonda_id,
+                s.identificador AS sonda_identificador
+            FROM incidentes AS i
+            INNER JOIN alvos AS a
+                ON a.id = i.alvo_id
+            INNER JOIN sondas AS s
+                ON s.id = i.sonda_id
+            ORDER BY
+                i.inicio DESC,
+                i.id DESC
+            LIMIT ?
+            """,
+            (limite,),
+        ).fetchall()
+
+    return [
+        {
+            "incidente_id": linha["incidente_id"],
+            "sonda_id": linha["sonda_id"],
+            "sonda": linha["sonda_identificador"],
+            "alvo_id": linha["alvo_id"],
+            "alvo": linha["alvo_nome"],
+            "tipo": linha["tipo"],
+            "inicio": linha["inicio"],
+            "fim": linha["fim"],
+            "duracao_segundos": linha["duracao_segundos"],
+            "motivo": linha["motivo"],
+            "aberto": linha["fim"] is None,
+        }
+        for linha in linhas
+    ]
+
+
+def calcular_disponibilidade_alvo(
+    medicoes: list,
+    inicio_periodo: datetime,
+    fim_periodo: datetime,
+) -> dict[str, float | int | None]:
+    """Calcula a disponibilidade ponderada pelo tempo.
+
+    Cada medição define o estado do alvo até a medição seguinte.
+
+    Quando não existe medição anterior ao início solicitado, o período
+    monitorado começa na primeira medição encontrada dentro da janela.
+    Isso evita considerar como indisponível um intervalo no qual o alvo
+    ainda não estava sendo monitorado.
+    """
+
+    if not medicoes:
+        return {
+            "disponibilidade_percentual": None,
+            "segundos_monitorados": 0.0,
+            "segundos_online": 0.0,
+            "total_medicoes": 0,
+        }
+
+    medicao_anterior = None
+    medicoes_periodo = []
+
+    for medicao in medicoes:
+        instante = converter_instante(
+            medicao["instante"]
+        )
+
+        if instante <= inicio_periodo:
+            medicao_anterior = medicao
+        elif instante <= fim_periodo:
+            medicoes_periodo.append(medicao)
+
+    if medicao_anterior is not None:
+        cursor = inicio_periodo
+        estado_atual = bool(
+            medicao_anterior["sucesso"]
+        )
+    elif medicoes_periodo:
+        primeira = medicoes_periodo.pop(0)
+        cursor = converter_instante(
+            primeira["instante"]
+        )
+        estado_atual = bool(
+            primeira["sucesso"]
+        )
+    else:
+        return {
+            "disponibilidade_percentual": None,
+            "segundos_monitorados": 0.0,
+            "segundos_online": 0.0,
+            "total_medicoes": 0,
+        }
+
+    segundos_monitorados = 0.0
+    segundos_online = 0.0
+
+    for medicao in medicoes_periodo:
+        instante = converter_instante(
+            medicao["instante"]
+        )
+
+        duracao = max(
+            0.0,
+            (instante - cursor).total_seconds(),
+        )
+
+        segundos_monitorados += duracao
+
+        if estado_atual:
+            segundos_online += duracao
+
+        estado_atual = bool(
+            medicao["sucesso"]
+        )
+        cursor = instante
+
+    duracao_final = max(
+        0.0,
+        (fim_periodo - cursor).total_seconds(),
+    )
+
+    segundos_monitorados += duracao_final
+
+    if estado_atual:
+        segundos_online += duracao_final
+
+    if segundos_monitorados == 0:
+        percentual = None
+    else:
+        percentual = round(
+            segundos_online
+            / segundos_monitorados
+            * 100,
+            2,
+        )
+
+    total_no_periodo = sum(
+        1
+        for medicao in medicoes
+        if inicio_periodo
+        <= converter_instante(medicao["instante"])
+        <= fim_periodo
+    )
+
+    return {
+        "disponibilidade_percentual": percentual,
+        "segundos_monitorados": round(
+            segundos_monitorados,
+            2,
+        ),
+        "segundos_online": round(
+            segundos_online,
+            2,
+        ),
+        "total_medicoes": total_no_periodo,
+    }
+
+
+def consultar_disponibilidade(
+    dias: int,
+    caminho_banco: str | Path | None = None,
+    fim_periodo: datetime | None = None,
+) -> list[dict[str, Any]]:
+    """Calcula a disponibilidade de cada alvo ativo."""
+
+    fim_periodo = fim_periodo or agora_utc()
+    inicio_periodo = fim_periodo - timedelta(
+        days=dias
+    )
+
+    with closing(conectar(caminho_banco)) as conexao:
+        alvos = conexao.execute(
+            """
+            SELECT
+                a.id AS alvo_id,
+                a.nome AS alvo_nome,
+                a.tipo,
+                s.id AS sonda_id,
+                s.identificador AS sonda_identificador
+            FROM alvos AS a
+            INNER JOIN sondas AS s
+                ON s.id = a.sonda_id
+            WHERE a.ativo = 1
+              AND s.ativa = 1
+            ORDER BY
+                s.identificador,
+                a.nome
+            """
+        ).fetchall()
+
+        resultado = []
+
+        for alvo in alvos:
+            medicoes = conexao.execute(
+                """
+                SELECT
+                    instante,
+                    sucesso
+                FROM medicoes
+                WHERE alvo_id = ?
+                  AND instante <= ?
+                ORDER BY
+                    instante,
+                    id
+                """,
+                (
+                    alvo["alvo_id"],
+                    para_iso_utc(fim_periodo),
+                ),
+            ).fetchall()
+
+            calculo = calcular_disponibilidade_alvo(
+                medicoes,
+                inicio_periodo,
+                fim_periodo,
+            )
+
+            resultado.append(
+                {
+                    "sonda_id": alvo["sonda_id"],
+                    "sonda": alvo["sonda_identificador"],
+                    "alvo_id": alvo["alvo_id"],
+                    "alvo": alvo["alvo_nome"],
+                    "tipo": alvo["tipo"],
+                    "periodo_inicio": para_iso_utc(
+                        inicio_periodo
+                    ),
+                    "periodo_fim": para_iso_utc(
+                        fim_periodo
+                    ),
+                    **calculo,
+                }
+            )
+
+    return resultado
+
+
+def criar_app(
+    caminho_banco: str | Path | None = None,
+) -> Flask:
+    """Cria e configura a aplicação Flask."""
+
+    app = Flask(__name__)
+
+    # O caminho pode ser diferente durante os testes automatizados.
+    app.config["NETSONDA_DB_PATH"] = caminho_banco
+
+    inicializar_banco(caminho_banco)
+
+    @app.after_request
+    def adicionar_cabecalhos(resposta):
+        """Evita que status antigos sejam mantidos no cache."""
+
+        resposta.headers["Cache-Control"] = (
+            "no-store, no-cache, must-revalidate"
+        )
+        return resposta
+
+    @app.errorhandler(404)
+    def rota_nao_encontrada(_erro):
+        """Retorna erro 404 no formato JSON."""
+
+        return jsonify(
+            {
+                "erro": "Rota não encontrada.",
+                "codigo": 404,
+            }
+        ), 404
+
+    @app.get("/api/status")
+    def api_status():
+        """Entrega o estado mais recente de cada alvo."""
+
+        dados = consultar_status(
+            app.config["NETSONDA_DB_PATH"]
+        )
+
+        return jsonify(
+            {
+                "total": len(dados),
+                "alvos": dados,
+            }
+        )
+
+    @app.get("/api/incidentes")
+    def api_incidentes():
+        """Entrega o histórico de incidentes."""
+
+        try:
+            limite = validar_inteiro_positivo(
+                request.args.get("limite"),
+                "limite",
+                LIMITE_PADRAO_INCIDENTES,
+                LIMITE_MAXIMO_INCIDENTES,
+            )
+        except ValueError as erro:
+            return jsonify(
+                {
+                    "erro": str(erro),
+                    "codigo": 400,
+                }
+            ), 400
+
+        dados = consultar_incidentes(
+            limite=limite,
+            caminho_banco=app.config[
+                "NETSONDA_DB_PATH"
+            ],
+        )
+
+        return jsonify(
+            {
+                "total": len(dados),
+                "incidentes": dados,
+            }
+        )
+
+    @app.get("/api/disponibilidade")
+    def api_disponibilidade():
+        """Entrega a disponibilidade percentual por alvo."""
+
+        try:
+            dias = validar_inteiro_positivo(
+                request.args.get("dias"),
+                "dias",
+                1,
+                LIMITE_MAXIMO_DIAS,
+            )
+        except ValueError as erro:
+            return jsonify(
+                {
+                    "erro": str(erro),
+                    "codigo": 400,
+                }
+            ), 400
+
+        dados = consultar_disponibilidade(
+            dias=dias,
+            caminho_banco=app.config[
+                "NETSONDA_DB_PATH"
+            ],
+        )
+
+        return jsonify(
+            {
+                "dias": dias,
+                "total": len(dados),
+                "alvos": dados,
+            }
+        )
+
+    return app
+
+
+app = criar_app()
+
+
+if __name__ == "__main__":
+    app.run(
+        host="0.0.0.0",
+        port=5000,
+        debug=False,
+    )
