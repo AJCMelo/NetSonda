@@ -14,12 +14,17 @@ GET /api/incidentes
 GET /api/disponibilidade?dias=N
     Calcula a disponibilidade percentual de cada alvo no período informado.
 
+POST /api/auditoria/comandos
+    Registra os comandos recebidos pelo bot do Telegram.
+
 A placa BitDogLab não utiliza esta API. Ela conversa exclusivamente com
 o servidor TCP por meio do protocolo de linhas JSON.
 """
 
 from __future__ import annotations
 
+import hmac
+import os
 from contextlib import closing
 from datetime import datetime
 from datetime import timedelta
@@ -31,6 +36,7 @@ from flask import Flask
 from flask import jsonify
 from flask import request
 
+from servidor.auditoria import registrar_comando
 from servidor.banco import conectar
 from servidor.banco import inicializar_banco
 
@@ -180,7 +186,9 @@ def consultar_status(
                 "sucesso": sucesso,
                 "instante": linha["instante"],
                 "latencia_ms": linha["latencia_ms"],
-                "codigo_resposta": linha["codigo_resposta"],
+                "codigo_resposta": linha[
+                    "codigo_resposta"
+                ],
                 "detalhe": linha["detalhe"],
             }
         )
@@ -231,7 +239,9 @@ def consultar_incidentes(
             "tipo": linha["tipo"],
             "inicio": linha["inicio"],
             "fim": linha["fim"],
-            "duracao_segundos": linha["duracao_segundos"],
+            "duracao_segundos": linha[
+                "duracao_segundos"
+            ],
             "motivo": linha["motivo"],
             "aberto": linha["fim"] is None,
         }
@@ -423,7 +433,9 @@ def consultar_disponibilidade(
             resultado.append(
                 {
                     "sonda_id": alvo["sonda_id"],
-                    "sonda": alvo["sonda_identificador"],
+                    "sonda": alvo[
+                        "sonda_identificador"
+                    ],
                     "alvo_id": alvo["alvo_id"],
                     "alvo": alvo["alvo_nome"],
                     "tipo": alvo["tipo"],
@@ -442,13 +454,30 @@ def consultar_disponibilidade(
 
 def criar_app(
     caminho_banco: str | Path | None = None,
+    api_key: str | None = None,
 ) -> Flask:
-    """Cria e configura a aplicação Flask."""
+    """Cria e configura a aplicação Flask.
+
+    Na execução real, a chave interna é obtida da variável de ambiente
+    NETSONDA_API_KEY.
+
+    Nos testes, uma chave fictícia pode ser fornecida diretamente pelo
+    parâmetro api_key. Isso permite testar as rotas protegidas sem usar
+    ou revelar a credencial verdadeira.
+    """
 
     app = Flask(__name__)
 
     # O caminho pode ser diferente durante os testes automatizados.
     app.config["NETSONDA_DB_PATH"] = caminho_banco
+
+    # Na execução real, a chave vem da variável de ambiente.
+    # Nos testes, uma chave fictícia pode ser passada diretamente.
+    app.config["NETSONDA_API_KEY"] = (
+        api_key
+        if api_key is not None
+        else os.environ.get("NETSONDA_API_KEY")
+    )
 
     inicializar_banco(caminho_banco)
 
@@ -460,6 +489,48 @@ def criar_app(
             "no-store, no-cache, must-revalidate"
         )
         return resposta
+
+    def validar_chave_api():
+        """Valida a chave interna enviada pelo cliente.
+
+        Essa chave identifica um cliente interno, como o bot. Ela não
+        substitui a autorização do usuário pelo chat_id do Telegram.
+        """
+
+        chave_configurada = app.config.get(
+            "NETSONDA_API_KEY"
+        )
+
+        if not chave_configurada:
+            return jsonify(
+                {
+                    "erro": (
+                        "A chave interna da API não está "
+                        "configurada no servidor."
+                    ),
+                    "codigo": 503,
+                }
+            ), 503
+
+        chave_recebida = request.headers.get(
+            "X-API-Key",
+            "",
+        )
+
+        chave_correta = hmac.compare_digest(
+            str(chave_recebida),
+            str(chave_configurada),
+        )
+
+        if not chave_correta:
+            return jsonify(
+                {
+                    "erro": "Chave da API inválida.",
+                    "codigo": 401,
+                }
+            ), 401
+
+        return None
 
     @app.errorhandler(404)
     def rota_nao_encontrada(_erro):
@@ -553,6 +624,87 @@ def criar_app(
                 "alvos": dados,
             }
         )
+
+    @app.post("/api/auditoria/comandos")
+    def api_registrar_comando():
+        """Registra um comando recebido pelo bot.
+
+        Essa rota é protegida pela chave interna da API. O bot envia a
+        chave no cabeçalho X-API-Key.
+
+        O campo autorizado informa se o usuário do Telegram pertence à
+        lista de chat_ids autorizados. Mesmo as tentativas bloqueadas
+        devem ser registradas.
+        """
+
+        erro_chave = validar_chave_api()
+
+        if erro_chave is not None:
+            return erro_chave
+
+        dados = request.get_json(silent=True)
+
+        if not isinstance(dados, dict):
+            return jsonify(
+                {
+                    "erro": (
+                        "O corpo da requisição deve ser "
+                        "um objeto JSON."
+                    ),
+                    "codigo": 400,
+                }
+            ), 400
+
+        campos_obrigatorios = {
+            "chat_id",
+            "comando",
+            "autorizado",
+        }
+
+        campos_ausentes = sorted(
+            campo
+            for campo in campos_obrigatorios
+            if campo not in dados
+        )
+
+        if campos_ausentes:
+            return jsonify(
+                {
+                    "erro": (
+                        "Campos obrigatórios ausentes: "
+                        + ", ".join(campos_ausentes)
+                        + "."
+                    ),
+                    "codigo": 400,
+                }
+            ), 400
+
+        try:
+            registro_id = registrar_comando(
+                chat_id=dados["chat_id"],
+                usuario=dados.get("usuario"),
+                comando=dados["comando"],
+                autorizado=dados["autorizado"],
+                caminho_banco=app.config[
+                    "NETSONDA_DB_PATH"
+                ],
+            )
+        except ValueError as erro:
+            return jsonify(
+                {
+                    "erro": str(erro),
+                    "codigo": 400,
+                }
+            ), 400
+
+        return jsonify(
+            {
+                "mensagem": (
+                    "Comando registrado para auditoria."
+                ),
+                "registro_id": registro_id,
+            }
+        ), 201
 
     return app
 
