@@ -1,6 +1,12 @@
 """Servidor TCP concorrente do NetSonda.
 
-O servidor recebe várias conexões simultâneas, criando uma thread para cada BitDogLab ou simulador conectado. As mensagens são documentos JSON delimitados por nova linha.
+O servidor recebe várias conexões simultâneas, criando uma thread para
+cada BitDogLab ou simulador conectado.
+
+As mensagens são documentos JSON delimitados por nova linha.
+
+Na execução real, os alertas do Telegram são ativados. Nos testes, eles
+permanecem desativados por padrão para impedir mensagens reais.
 """
 
 from __future__ import annotations
@@ -44,12 +50,21 @@ class ServidorTCP:
         host: str = HOST_PADRAO,
         porta: int = PORTA_PADRAO,
         caminho_banco: str | Path | None = None,
+        alertas_ativos: bool = False,
     ) -> None:
-        """Configura o servidor sem iniciar o atendimento."""
+        """Configura o servidor sem iniciar o atendimento.
+
+        O servidor não abre a porta durante a construção do objeto.
+        A porta é aberta somente quando iniciar() é executado.
+
+        alertas_ativos fica desabilitado por padrão para que testes
+        automatizados não enviem mensagens reais pelo Telegram.
+        """
 
         self.host = host
         self.porta = porta
         self.caminho_banco = caminho_banco
+        self.alertas_ativos = alertas_ativos
 
         self._socket_servidor: socket.socket | None = None
         self._encerrando = threading.Event()
@@ -103,9 +118,14 @@ class ServidorTCP:
         self._pronto.set()
 
         logger.info(
-            "Servidor TCP escutando em %s:%s",
+            "Servidor TCP escutando em %s:%s | alertas: %s",
             self.host,
             self.porta,
+            (
+                "ativos"
+                if self.alertas_ativos
+                else "desativados"
+            ),
         )
 
         try:
@@ -177,8 +197,8 @@ class ServidorTCP:
 
         try:
             with conexao:
-                # makefile permite ler uma linha de cada vez, exatamente
-                # como definido no protocolo do NetSonda.
+                # makefile permite ler uma linha de cada vez,
+                # conforme definido no protocolo do NetSonda.
                 with conexao.makefile("rb") as entrada:
                     while not self._encerrando.is_set():
                         linha = entrada.readline(
@@ -199,6 +219,7 @@ class ServidorTCP:
                                 mensagem=mensagem,
                                 estado=estado,
                                 caminho_banco=self.caminho_banco,
+                                enviar_alertas=self.alertas_ativos,
                             )
 
                         except ErroProtocolo as erro:
@@ -290,7 +311,9 @@ class ServidorTCP:
 
         for cliente in clientes:
             try:
-                cliente.shutdown(socket.SHUT_RDWR)
+                cliente.shutdown(
+                    socket.SHUT_RDWR
+                )
             except OSError:
                 pass
 
@@ -305,7 +328,9 @@ class ServidorTCP:
             if thread is not thread_atual:
                 thread.join(timeout=2)
 
-        logger.info("Servidor TCP encerrado.")
+        logger.info(
+            "Servidor TCP encerrado."
+        )
 
 
 def executar_servidor() -> None:
@@ -328,9 +353,28 @@ def executar_servidor() -> None:
             "NETSONDA_TCP_PORT deve ser um número inteiro."
         ) from erro
 
+    # Na execução normal, os alertas ficam ativos por padrão.
+    #
+    # Podem ser desativados temporariamente com:
+    #
+    # $env:NETSONDA_ALERTAS_ATIVOS = "0"
+    alertas_texto = os.environ.get(
+        "NETSONDA_ALERTAS_ATIVOS",
+        "1",
+    ).strip().lower()
+
+    alertas_ativos = alertas_texto in {
+        "1",
+        "true",
+        "sim",
+        "yes",
+        "on",
+    }
+
     servidor = ServidorTCP(
         host=host,
         porta=porta,
+        alertas_ativos=alertas_ativos,
     )
 
     try:

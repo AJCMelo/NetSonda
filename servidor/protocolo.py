@@ -7,9 +7,10 @@ Este módulo não abre sockets. Ele apenas:
 - autentica a sonda;
 - cadastra ou atualiza alvos;
 - registra medições;
-- produz respostas JSON.
+- produz respostas JSON;
+- agenda alertas de queda e retorno quando habilitados.
 
-A separação permite testar o protocolo antes de criar o servidor TCP.
+A separação permite testar o protocolo sem iniciar o servidor TCP.
 """
 
 from __future__ import annotations
@@ -18,6 +19,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+from servidor.alertas import agendar_alerta_evento
 from servidor.incidentes import registrar_resultado
 from servidor.sondas import autenticar_sonda
 from servidor.sondas import cadastrar_ou_atualizar_alvo
@@ -293,8 +295,13 @@ def processar_medicao(
     mensagem: dict[str, Any],
     estado: dict[str, Any],
     caminho_banco: str | Path | None,
+    enviar_alertas: bool = False,
 ) -> dict[str, Any]:
-    """Processa uma medição enviada pela sonda autenticada."""
+    """Processa uma medição enviada pela sonda autenticada.
+
+    Quando enviar_alertas for True, eventos de queda e retorno são
+    encaminhados ao módulo de alertas em segundo plano.
+    """
 
     sonda_id = exigir_autenticacao(estado)
 
@@ -340,13 +347,19 @@ def processar_medicao(
             "O campo codigo_resposta deve ser um inteiro.",
         )
 
-    if detalhe is not None and not isinstance(detalhe, str):
+    if detalhe is not None and not isinstance(
+        detalhe,
+        str,
+    ):
         raise ErroProtocolo(
             400,
             "O campo detalhe deve ser um texto.",
         )
 
-    if instante is not None and not isinstance(instante, str):
+    if instante is not None and not isinstance(
+        instante,
+        str,
+    ):
         raise ErroProtocolo(
             400,
             "O campo instante deve ser um texto ISO 8601.",
@@ -369,12 +382,31 @@ def processar_medicao(
             str(erro),
         ) from erro
 
+    evento = resultado["evento"]
+    incidente_id = resultado["incidente_id"]
+
+    # Somente uma mudança de estado gera um alerta:
+    #
+    # None      -> não houve mudança;
+    # queda     -> um incidente foi aberto;
+    # retorno   -> um incidente foi encerrado.
+    if (
+        enviar_alertas
+        and evento in {"queda", "retorno"}
+        and isinstance(incidente_id, int)
+    ):
+        agendar_alerta_evento(
+            evento=evento,
+            incidente_id=incidente_id,
+            caminho_banco=caminho_banco,
+        )
+
     return {
         "ok": True,
         "tipo_mensagem": "medicao",
         "medicao_id": resultado["medicao_id"],
-        "incidente_id": resultado["incidente_id"],
-        "evento": resultado["evento"],
+        "incidente_id": incidente_id,
+        "evento": evento,
     }
 
 
@@ -382,6 +414,7 @@ def processar_mensagem(
     mensagem: dict[str, Any],
     estado: dict[str, Any],
     caminho_banco: str | Path | None = None,
+    enviar_alertas: bool = False,
 ) -> dict[str, Any]:
     """Encaminha a mensagem para o processador correspondente."""
 
@@ -406,6 +439,7 @@ def processar_mensagem(
             mensagem,
             estado,
             caminho_banco,
+            enviar_alertas=enviar_alertas,
         )
 
     raise ErroProtocolo(
