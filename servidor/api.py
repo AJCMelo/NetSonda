@@ -253,24 +253,29 @@ def calcular_disponibilidade_alvo(
     medicoes: list,
     inicio_periodo: datetime,
     fim_periodo: datetime,
-) -> dict[str, float | int | None]:
+) -> dict[str, float | int | str | None]:
     """Calcula a disponibilidade ponderada pelo tempo.
 
     Cada medição define o estado do alvo até a medição seguinte.
 
-    Quando não existe medição anterior ao início solicitado, o período
-    monitorado começa na primeira medição encontrada dentro da janela.
-    Isso evita considerar como indisponível um intervalo no qual o alvo
-    ainda não estava sendo monitorado.
+    Uma medição anterior ao início da janela pode determinar o estado
+    inicial, mas a disponibilidade somente é calculada quando existe
+    pelo menos uma nova medição dentro do período solicitado.
+
+    Isso evita declarar 100% de disponibilidade quando a sonda deixou
+    de enviar resultados durante todo o período.
     """
 
+    resultado_sem_dados = {
+        "disponibilidade_percentual": None,
+        "estado_periodo": "sem_dados",
+        "segundos_monitorados": 0.0,
+        "segundos_online": 0.0,
+        "total_medicoes": 0,
+    }
+
     if not medicoes:
-        return {
-            "disponibilidade_percentual": None,
-            "segundos_monitorados": 0.0,
-            "segundos_online": 0.0,
-            "total_medicoes": 0,
-        }
+        return resultado_sem_dados
 
     medicao_anterior = None
     medicoes_periodo = []
@@ -280,17 +285,22 @@ def calcular_disponibilidade_alvo(
             medicao["instante"]
         )
 
-        if instante <= inicio_periodo:
+        if instante < inicio_periodo:
             medicao_anterior = medicao
         elif instante <= fim_periodo:
             medicoes_periodo.append(medicao)
+
+    total_no_periodo = len(medicoes_periodo)
+
+    if total_no_periodo == 0:
+        return resultado_sem_dados
 
     if medicao_anterior is not None:
         cursor = inicio_periodo
         estado_atual = bool(
             medicao_anterior["sucesso"]
         )
-    elif medicoes_periodo:
+    else:
         primeira = medicoes_periodo.pop(0)
         cursor = converter_instante(
             primeira["instante"]
@@ -298,13 +308,6 @@ def calcular_disponibilidade_alvo(
         estado_atual = bool(
             primeira["sucesso"]
         )
-    else:
-        return {
-            "disponibilidade_percentual": None,
-            "segundos_monitorados": 0.0,
-            "segundos_online": 0.0,
-            "total_medicoes": 0,
-        }
 
     segundos_monitorados = 0.0
     segundos_online = 0.0
@@ -341,6 +344,7 @@ def calcular_disponibilidade_alvo(
 
     if segundos_monitorados == 0:
         percentual = None
+        estado_periodo = "sem_dados"
     else:
         percentual = round(
             segundos_online
@@ -348,17 +352,11 @@ def calcular_disponibilidade_alvo(
             * 100,
             2,
         )
-
-    total_no_periodo = sum(
-        1
-        for medicao in medicoes
-        if inicio_periodo
-        <= converter_instante(medicao["instante"])
-        <= fim_periodo
-    )
+        estado_periodo = "calculado"
 
     return {
         "disponibilidade_percentual": percentual,
+        "estado_periodo": estado_periodo,
         "segundos_monitorados": round(
             segundos_monitorados,
             2,
@@ -369,7 +367,6 @@ def calcular_disponibilidade_alvo(
         ),
         "total_medicoes": total_no_periodo,
     }
-
 
 def consultar_disponibilidade(
     dias: int,

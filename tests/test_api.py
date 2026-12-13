@@ -1,19 +1,22 @@
 """Testes automatizados da API REST do NetSonda.
 
-Os testes utilizam um banco SQLite temporário. O banco real localizado em
-dados/netsonda.db não é alterado durante esta execução.
+Os testes utilizam um banco SQLite temporário. O banco real localizado
+em dados/netsonda.db não é alterado durante esta execução.
+
+Este arquivo não participa da execução normal do NetSonda. Ele é
+executado separadamente pelo desenvolvedor, professor ou ferramenta
+de integração contínua.
 """
 
 from __future__ import annotations
 
-import sqlite3
 import tempfile
 import unittest
+from contextlib import closing
 from datetime import datetime
 from datetime import timedelta
 from datetime import timezone
 from pathlib import Path
-from contextlib import closing
 
 from servidor.api import calcular_disponibilidade_alvo
 from servidor.api import criar_app
@@ -28,7 +31,9 @@ class TestApi(unittest.TestCase):
     def setUp(self):
         """Cria um banco isolado antes de cada teste."""
 
-        self.pasta_temporaria = tempfile.TemporaryDirectory()
+        self.pasta_temporaria = (
+            tempfile.TemporaryDirectory()
+        )
 
         self.caminho_banco = (
             Path(self.pasta_temporaria.name)
@@ -38,8 +43,8 @@ class TestApi(unittest.TestCase):
         inicializar_banco(self.caminho_banco)
 
         with closing(
-    conectar(self.caminho_banco)
-) as conexao:
+            conectar(self.caminho_banco)
+        ) as conexao:
             cursor = conexao.execute(
                 """
                 INSERT INTO sondas (
@@ -82,7 +87,10 @@ class TestApi(unittest.TestCase):
             self.alvo_id = cursor.lastrowid
             conexao.commit()
 
-        self.app = criar_app(self.caminho_banco)
+        self.app = criar_app(
+            self.caminho_banco
+        )
+
         self.app.config["TESTING"] = True
         self.cliente = self.app.test_client()
 
@@ -110,10 +118,14 @@ class TestApi(unittest.TestCase):
             caminho_banco=self.caminho_banco,
         )
 
-    def test_status_sem_medicao_retorna_desconhecido(self):
+    def test_status_sem_medicao_retorna_desconhecido(
+        self,
+    ):
         """Um alvo nunca testado deve possuir estado desconhecido."""
 
-        resposta = self.cliente.get("/api/status")
+        resposta = self.cliente.get(
+            "/api/status"
+        )
 
         self.assertEqual(
             resposta.status_code,
@@ -168,7 +180,10 @@ class TestApi(unittest.TestCase):
             latencia_ms=12.5,
         )
 
-        resposta = self.cliente.get("/api/status")
+        resposta = self.cliente.get(
+            "/api/status"
+        )
+
         dados = resposta.get_json()
         alvo = dados["alvos"][0]
 
@@ -196,7 +211,9 @@ class TestApi(unittest.TestCase):
             12.5,
         )
 
-    def test_incidentes_retorna_queda_encerrada(self):
+    def test_incidentes_retorna_queda_encerrada(
+        self,
+    ):
         """Uma falha seguida de retorno deve aparecer no histórico."""
 
         inicio = (
@@ -204,7 +221,9 @@ class TestApi(unittest.TestCase):
             - timedelta(minutes=2)
         )
 
-        fim = inicio + timedelta(seconds=60)
+        fim = inicio + timedelta(
+            seconds=60
+        )
 
         self.registrar_medicao(
             sucesso=False,
@@ -235,7 +254,9 @@ class TestApi(unittest.TestCase):
             1,
         )
 
-        incidente = dados["incidentes"][0]
+        incidente = dados[
+            "incidentes"
+        ][0]
 
         self.assertFalse(
             incidente["aberto"]
@@ -282,7 +303,9 @@ class TestApi(unittest.TestCase):
             400,
         )
 
-    def test_disponibilidade_calcula_cinquenta_por_cento(self):
+    def test_disponibilidade_calcula_cinquenta_por_cento(
+        self,
+    ):
         """Metade do período online deve resultar em 50%."""
 
         inicio = datetime(
@@ -295,7 +318,9 @@ class TestApi(unittest.TestCase):
             tzinfo=timezone.utc,
         )
 
-        fim = inicio + timedelta(hours=2)
+        fim = inicio + timedelta(
+            hours=2
+        )
 
         medicoes = [
             {
@@ -304,7 +329,8 @@ class TestApi(unittest.TestCase):
             },
             {
                 "instante": (
-                    inicio + timedelta(hours=1)
+                    inicio
+                    + timedelta(hours=1)
                 ).isoformat(),
                 "sucesso": 0,
             },
@@ -324,6 +350,11 @@ class TestApi(unittest.TestCase):
         )
 
         self.assertEqual(
+            resultado["estado_periodo"],
+            "calculado",
+        )
+
+        self.assertEqual(
             resultado["segundos_monitorados"],
             7200.0,
         )
@@ -338,7 +369,70 @@ class TestApi(unittest.TestCase):
             2,
         )
 
-    def test_disponibilidade_rejeita_dias_invalidos(self):
+    def test_disponibilidade_sem_medicao_no_periodo(
+        self,
+    ) -> None:
+        """Uma medição antiga não deve produzir 100% indevido."""
+
+        inicio = datetime(
+            2026,
+            12,
+            10,
+            12,
+            0,
+            0,
+            tzinfo=timezone.utc,
+        )
+
+        fim = inicio + timedelta(
+            days=1
+        )
+
+        medicoes = [
+            {
+                "instante": (
+                    inicio
+                    - timedelta(hours=1)
+                ).isoformat(),
+                "sucesso": 1,
+            }
+        ]
+
+        resultado = calcular_disponibilidade_alvo(
+            medicoes=medicoes,
+            inicio_periodo=inicio,
+            fim_periodo=fim,
+        )
+
+        self.assertIsNone(
+            resultado[
+                "disponibilidade_percentual"
+            ]
+        )
+
+        self.assertEqual(
+            resultado["estado_periodo"],
+            "sem_dados",
+        )
+
+        self.assertEqual(
+            resultado["total_medicoes"],
+            0,
+        )
+
+        self.assertEqual(
+            resultado["segundos_monitorados"],
+            0.0,
+        )
+
+        self.assertEqual(
+            resultado["segundos_online"],
+            0.0,
+        )
+
+    def test_disponibilidade_rejeita_dias_invalidos(
+        self,
+    ):
         """O parâmetro dias precisa ser inteiro e positivo."""
 
         respostas_invalidas = [
@@ -375,10 +469,14 @@ class TestApi(unittest.TestCase):
     def test_respostas_impedem_cache(self):
         """As respostas não devem ser armazenadas pelo navegador."""
 
-        resposta = self.cliente.get("/api/status")
+        resposta = self.cliente.get(
+            "/api/status"
+        )
 
-        cache_control = resposta.headers.get(
-            "Cache-Control"
+        cache_control = (
+            resposta.headers.get(
+                "Cache-Control"
+            )
         )
 
         self.assertIn(
@@ -386,7 +484,9 @@ class TestApi(unittest.TestCase):
             cache_control,
         )
 
-    def test_rota_inexistente_retorna_json(self):
+    def test_rota_inexistente_retorna_json(
+        self,
+    ):
         """Rotas inexistentes devem retornar erro JSON 404."""
 
         resposta = self.cliente.get(
