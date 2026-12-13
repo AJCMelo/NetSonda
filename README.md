@@ -142,3 +142,13 @@ Eles podem ser executados com:
 
 ```powershell
 python -m unittest discover -s tests -v
+
+## Relatório automático de disponibilidade
+
+O script `scripts/relatorio_24h.py` consulta a API REST e gera um
+relatório CSV com a disponibilidade dos alvos nas últimas 24 horas.
+
+Execução manual:
+
+```powershell
+python -m scripts.relatorio_24h
