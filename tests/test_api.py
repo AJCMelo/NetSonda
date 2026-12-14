@@ -19,6 +19,7 @@ from datetime import timezone
 from pathlib import Path
 
 from servidor.api import calcular_disponibilidade_alvo
+from servidor.api import consultar_status
 from servidor.api import criar_app
 from servidor.banco import conectar
 from servidor.banco import inicializar_banco
@@ -40,7 +41,9 @@ class TestApi(unittest.TestCase):
             / "teste_api.db"
         )
 
-        inicializar_banco(self.caminho_banco)
+        inicializar_banco(
+            self.caminho_banco
+        )
 
         with closing(
             conectar(self.caminho_banco)
@@ -85,6 +88,7 @@ class TestApi(unittest.TestCase):
             )
 
             self.alvo_id = cursor.lastrowid
+
             conexao.commit()
 
         self.app = criar_app(
@@ -92,7 +96,10 @@ class TestApi(unittest.TestCase):
         )
 
         self.app.config["TESTING"] = True
-        self.cliente = self.app.test_client()
+
+        self.cliente = (
+            self.app.test_client()
+        )
 
     def tearDown(self):
         """Remove o banco temporário depois de cada teste."""
@@ -116,6 +123,68 @@ class TestApi(unittest.TestCase):
             detalhe=detalhe,
             instante=instante,
             caminho_banco=self.caminho_banco,
+        )
+
+    def test_status_medicao_antiga_retorna_sem_comunicacao(
+        self,
+    ):
+        """Uma medição atrasada não deve aparecer como online."""
+
+        referencia = datetime(
+            2026,
+            12,
+            14,
+            18,
+            0,
+            0,
+            tzinfo=timezone.utc,
+        )
+
+        instante_antigo = (
+            referencia
+            - timedelta(minutes=5)
+        ).isoformat()
+
+        self.registrar_medicao(
+            sucesso=True,
+            instante=instante_antigo,
+            detalhe="Último resultado conhecido",
+            latencia_ms=10.0,
+        )
+
+        alvos = consultar_status(
+            caminho_banco=self.caminho_banco,
+            instante_referencia=referencia,
+            limite_sem_comunicacao_segundos=90,
+        )
+
+        self.assertEqual(
+            len(alvos),
+            1,
+        )
+
+        alvo = alvos[0]
+
+        self.assertEqual(
+            alvo["estado"],
+            "sem_comunicacao",
+        )
+
+        # O último resultado recebido foi bem-sucedido, mas está antigo.
+        self.assertTrue(
+            alvo["sucesso"]
+        )
+
+        self.assertEqual(
+            alvo["idade_medicao_segundos"],
+            300.0,
+        )
+
+        self.assertEqual(
+            alvo[
+                "limite_sem_comunicacao_segundos"
+            ],
+            90,
         )
 
     def test_status_sem_medicao_retorna_desconhecido(
@@ -154,17 +223,23 @@ class TestApi(unittest.TestCase):
             alvo["instante"]
         )
 
-    def test_status_retorna_ultima_medicao(self):
+        self.assertIsNone(
+            alvo["idade_medicao_segundos"]
+        )
+
+    def test_status_retorna_ultima_medicao(
+        self,
+    ):
         """A rota deve mostrar a medição mais recente do alvo."""
 
         primeira = (
             datetime.now(timezone.utc)
-            - timedelta(minutes=2)
+            - timedelta(seconds=60)
         ).isoformat()
 
         segunda = (
             datetime.now(timezone.utc)
-            - timedelta(minutes=1)
+            - timedelta(seconds=10)
         ).isoformat()
 
         self.registrar_medicao(
@@ -209,6 +284,15 @@ class TestApi(unittest.TestCase):
         self.assertEqual(
             alvo["latencia_ms"],
             12.5,
+        )
+
+        self.assertIsNotNone(
+            alvo["idade_medicao_segundos"]
+        )
+
+        self.assertLess(
+            alvo["idade_medicao_segundos"],
+            90,
         )
 
     def test_incidentes_retorna_queda_encerrada(
@@ -273,7 +357,9 @@ class TestApi(unittest.TestCase):
             places=2,
         )
 
-    def test_incidentes_valida_limite(self):
+    def test_incidentes_valida_limite(
+        self,
+    ):
         """O limite deve ser um número inteiro positivo."""
 
         resposta_zero = self.cliente.get(
@@ -466,7 +552,9 @@ class TestApi(unittest.TestCase):
                     400,
                 )
 
-    def test_respostas_impedem_cache(self):
+    def test_respostas_impedem_cache(
+        self,
+    ):
         """As respostas não devem ser armazenadas pelo navegador."""
 
         resposta = self.cliente.get(

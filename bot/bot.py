@@ -468,6 +468,8 @@ def formatar_status(
             icone = "🟢"
         elif estado == "offline":
             icone = "🔴"
+        elif estado == "sem_comunicacao":
+            icone = "🟠"    
         else:
             icone = "⚪"
 

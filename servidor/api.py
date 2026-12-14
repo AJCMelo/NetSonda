@@ -44,6 +44,9 @@ from servidor.banco import inicializar_banco
 LIMITE_MAXIMO_DIAS = 3650
 LIMITE_PADRAO_INCIDENTES = 100
 LIMITE_MAXIMO_INCIDENTES = 1000
+# Como a placa mede aproximadamente a cada 30 segundos, três ciclos
+# ausentes indicam que a sonda deixou de atualizar o servidor.
+LIMITE_SEM_COMUNICACAO_SEGUNDOS = 90
 
 
 def agora_utc() -> datetime:
@@ -115,8 +118,31 @@ def validar_inteiro_positivo(
 
 def consultar_status(
     caminho_banco: str | Path | None = None,
+    instante_referencia: datetime | None = None,
+    limite_sem_comunicacao_segundos: int = (
+        LIMITE_SEM_COMUNICACAO_SEGUNDOS
+    ),
 ) -> list[dict[str, Any]]:
-    """Retorna a medição mais recente de cada alvo ativo."""
+    """Retorna o estado mais recente de cada alvo ativo.
+
+    Um resultado antigo não representa necessariamente o estado atual.
+    Quando a última medição ultrapassa o limite configurado, o alvo é
+    classificado como sem_comunicacao.
+
+    O parâmetro instante_referencia existe principalmente para permitir
+    testes automatizados com horário previsível.
+    """
+
+    referencia = instante_referencia or agora_utc()
+
+    if referencia.tzinfo is None:
+        referencia = referencia.replace(
+            tzinfo=timezone.utc
+        )
+
+    referencia = referencia.astimezone(
+        timezone.utc
+    )
 
     with closing(conectar(caminho_banco)) as conexao:
         linhas = conexao.execute(
@@ -160,17 +186,44 @@ def consultar_status(
     resultado = []
 
     for linha in linhas:
-        possui_medicao = linha["medicao_id"] is not None
+        possui_medicao = (
+            linha["medicao_id"] is not None
+        )
+
+        idade_medicao_segundos = None
 
         if not possui_medicao:
             estado = "desconhecido"
             sucesso = None
-        elif bool(linha["sucesso"]):
-            estado = "online"
-            sucesso = True
+
         else:
-            estado = "offline"
-            sucesso = False
+            sucesso = bool(
+                linha["sucesso"]
+            )
+
+            instante_medicao = converter_instante(
+                linha["instante"]
+            )
+
+            idade_medicao_segundos = max(
+                0.0,
+                (
+                    referencia
+                    - instante_medicao
+                ).total_seconds(),
+            )
+
+            if (
+                idade_medicao_segundos
+                > limite_sem_comunicacao_segundos
+            ):
+                estado = "sem_comunicacao"
+
+            elif sucesso:
+                estado = "online"
+
+            else:
+                estado = "offline"
 
         resultado.append(
             {
@@ -179,13 +232,30 @@ def consultar_status(
                 "tipo": linha["tipo"],
                 "host": linha["host"],
                 "porta": linha["porta"],
-                "caminho_http": linha["caminho_http"],
+                "caminho_http": linha[
+                    "caminho_http"
+                ],
                 "sonda_id": linha["sonda_id"],
-                "sonda": linha["sonda_identificador"],
+                "sonda": linha[
+                    "sonda_identificador"
+                ],
                 "estado": estado,
                 "sucesso": sucesso,
                 "instante": linha["instante"],
-                "latencia_ms": linha["latencia_ms"],
+                "idade_medicao_segundos": (
+                    None
+                    if idade_medicao_segundos is None
+                    else round(
+                        idade_medicao_segundos,
+                        2,
+                    )
+                ),
+                "limite_sem_comunicacao_segundos": (
+                    limite_sem_comunicacao_segundos
+                ),
+                "latencia_ms": linha[
+                    "latencia_ms"
+                ],
                 "codigo_resposta": linha[
                     "codigo_resposta"
                 ],
