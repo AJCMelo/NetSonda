@@ -104,6 +104,35 @@ CREATE TABLE IF NOT EXISTS incidentes (
     )
 );
 
+CREATE TABLE IF NOT EXISTS incidentes_sondas (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    sonda_id INTEGER NOT NULL,
+    inicio TEXT NOT NULL,
+    fim TEXT,
+    duracao_segundos REAL CHECK (
+        duracao_segundos IS NULL
+        OR duracao_segundos >= 0
+    ),
+    ultima_medicao TEXT,
+    motivo TEXT NOT NULL,
+
+    FOREIGN KEY (sonda_id)
+        REFERENCES sondas(id)
+        ON DELETE CASCADE,
+
+    CHECK (
+        (
+            fim IS NULL
+            AND duracao_segundos IS NULL
+        )
+        OR
+        (
+            fim IS NOT NULL
+            AND duracao_segundos IS NOT NULL
+        )
+    )
+);
+
 CREATE TABLE IF NOT EXISTS comandos_bot (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     chat_id TEXT NOT NULL,
@@ -120,6 +149,13 @@ CREATE INDEX IF NOT EXISTS idx_medicoes_alvo_instante
 
 CREATE INDEX IF NOT EXISTS idx_incidentes_alvo_inicio
     ON incidentes (alvo_id, inicio);
+
+CREATE INDEX IF NOT EXISTS idx_incidentes_sondas_inicio
+    ON incidentes_sondas (sonda_id, inicio);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_incidente_aberto_por_sonda
+    ON incidentes_sondas (sonda_id)
+    WHERE fim IS NULL;    
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_incidente_aberto_por_alvo
     ON incidentes (alvo_id)

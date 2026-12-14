@@ -2,6 +2,10 @@
 
 Os testes usam um banco temporário, de modo que o banco real do projeto
 não seja alterado durante as verificações.
+
+Este arquivo não participa da execução normal do NetSonda. Ele é
+executado separadamente pelo desenvolvedor, professor ou ferramenta
+de integração contínua.
 """
 
 import sqlite3
@@ -21,27 +25,34 @@ class TestBanco(unittest.TestCase):
     def setUp(self):
         """Cria um banco temporário antes de cada teste."""
 
-        self.pasta_temporaria = tempfile.TemporaryDirectory()
+        self.pasta_temporaria = (
+            tempfile.TemporaryDirectory()
+        )
 
         self.banco = (
             Path(self.pasta_temporaria.name)
             / "teste.db"
         )
 
-        inicializar_banco(self.banco)
+        inicializar_banco(
+            self.banco
+        )
 
     def tearDown(self):
         """Remove o banco temporário após cada teste."""
 
         self.pasta_temporaria.cleanup()
 
-    def test_cria_tabelas_obrigatorias_e_log_do_bot(self):
+    def test_cria_tabelas_obrigatorias_e_log_do_bot(
+        self,
+    ):
         """Confirma a criação das tabelas da aplicação."""
 
         tabelas_esperadas = [
             "alvos",
             "comandos_bot",
             "incidentes",
+            "incidentes_sondas",
             "medicoes",
             "sondas",
         ]
@@ -51,11 +62,15 @@ class TestBanco(unittest.TestCase):
             tabelas_esperadas,
         )
 
-    def test_habilita_chaves_estrangeiras(self):
+    def test_habilita_chaves_estrangeiras(
+        self,
+    ):
         """Confirma a ativação das chaves estrangeiras."""
 
         # closing() garante que close() seja executado ao sair do bloco.
-        with closing(conectar(self.banco)) as conexao:
+        with closing(
+            conectar(self.banco)
+        ) as conexao:
             resultado = conexao.execute(
                 "PRAGMA foreign_keys"
             ).fetchone()
@@ -67,10 +82,14 @@ class TestBanco(unittest.TestCase):
             1,
         )
 
-    def test_rejeita_tipo_de_alvo_invalido(self):
+    def test_rejeita_tipo_de_alvo_invalido(
+        self,
+    ):
         """Somente tcp, dns e http devem ser aceitos."""
 
-        with closing(conectar(self.banco)) as conexao:
+        with closing(
+            conectar(self.banco)
+        ) as conexao:
             cursor = conexao.execute(
                 """
                 INSERT INTO sondas (
@@ -113,7 +132,9 @@ class TestBanco(unittest.TestCase):
     ):
         """Um alvo só pode possuir um incidente aberto."""
 
-        with closing(conectar(self.banco)) as conexao:
+        with closing(
+            conectar(self.banco)
+        ) as conexao:
             sonda_id = conexao.execute(
                 """
                 INSERT INTO sondas (
@@ -184,6 +205,73 @@ class TestBanco(unittest.TestCase):
                         alvo_id,
                         "2026-12-07T12:01:00Z",
                         "Nova falha",
+                    ),
+                )
+
+    def test_impede_dois_incidentes_abertos_para_a_mesma_sonda(
+        self,
+    ):
+        """Uma sonda só pode ter uma perda de comunicação aberta."""
+
+        with closing(
+            conectar(self.banco)
+        ) as conexao:
+            sonda_id = conexao.execute(
+                """
+                INSERT INTO sondas (
+                    identificador,
+                    token_hash
+                )
+                VALUES (?, ?)
+                """,
+                (
+                    "SONDA-COMUNICACAO",
+                    "hash-de-teste",
+                ),
+            ).lastrowid
+
+            conexao.execute(
+                """
+                INSERT INTO incidentes_sondas (
+                    sonda_id,
+                    inicio,
+                    ultima_medicao,
+                    motivo
+                )
+                VALUES (?, ?, ?, ?)
+                """,
+                (
+                    sonda_id,
+                    "2026-12-14T12:01:30+00:00",
+                    "2026-12-14T12:00:00+00:00",
+                    (
+                        "A sonda deixou de enviar "
+                        "medições."
+                    ),
+                ),
+            )
+
+            with self.assertRaises(
+                sqlite3.IntegrityError
+            ):
+                conexao.execute(
+                    """
+                    INSERT INTO incidentes_sondas (
+                        sonda_id,
+                        inicio,
+                        ultima_medicao,
+                        motivo
+                    )
+                    VALUES (?, ?, ?, ?)
+                    """,
+                    (
+                        sonda_id,
+                        "2026-12-14T12:03:00+00:00",
+                        "2026-12-14T12:01:30+00:00",
+                        (
+                            "Segunda perda aberta "
+                            "indevidamente."
+                        ),
                     ),
                 )
 

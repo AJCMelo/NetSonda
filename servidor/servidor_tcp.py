@@ -5,8 +5,9 @@ cada BitDogLab ou simulador conectado.
 
 As mensagens são documentos JSON delimitados por nova linha.
 
-Na execução real, os alertas do Telegram são ativados. Nos testes, eles
-permanecem desativados por padrão para impedir mensagens reais.
+Na execução real, os alertas do Telegram e o monitor de comunicação das
+sondas são ativados. Nos testes, ambos permanecem desativados por padrão
+para impedir mensagens reais e threads adicionais.
 """
 
 from __future__ import annotations
@@ -19,6 +20,15 @@ from pathlib import Path
 from typing import Any
 
 from servidor.banco import inicializar_banco
+from servidor.comunicacao_sondas import (
+    INTERVALO_VERIFICACAO_SEGUNDOS,
+)
+from servidor.comunicacao_sondas import (
+    LIMITE_SEM_COMUNICACAO_SEGUNDOS,
+)
+from servidor.comunicacao_sondas import (
+    MonitorComunicacaoSondas,
+)
 from servidor.protocolo import ErroProtocolo
 from servidor.protocolo import TAMANHO_MAXIMO_LINHA
 from servidor.protocolo import codificar_resposta
@@ -42,6 +52,73 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 
+def ler_booleano_ambiente(
+    nome: str,
+    padrao: bool,
+) -> bool:
+    """Lê uma configuração booleana do ambiente."""
+
+    valor_padrao = (
+        "1"
+        if padrao
+        else "0"
+    )
+
+    texto = os.environ.get(
+        nome,
+        valor_padrao,
+    ).strip().lower()
+
+    if texto in {
+        "1",
+        "true",
+        "sim",
+        "yes",
+        "on",
+    }:
+        return True
+
+    if texto in {
+        "0",
+        "false",
+        "nao",
+        "não",
+        "no",
+        "off",
+    }:
+        return False
+
+    raise RuntimeError(
+        f"{nome} deve receber um valor booleano."
+    )
+
+
+def ler_inteiro_positivo_ambiente(
+    nome: str,
+    padrao: int,
+) -> int:
+    """Lê uma configuração inteira positiva do ambiente."""
+
+    texto = os.environ.get(
+        nome,
+        str(padrao),
+    )
+
+    try:
+        valor = int(texto)
+    except ValueError as erro:
+        raise RuntimeError(
+            f"{nome} deve ser um número inteiro."
+        ) from erro
+
+    if valor <= 0:
+        raise RuntimeError(
+            f"{nome} deve ser maior que zero."
+        )
+
+    return valor
+
+
 class ServidorTCP:
     """Servidor TCP concorrente baseado em threads."""
 
@@ -51,28 +128,51 @@ class ServidorTCP:
         porta: int = PORTA_PADRAO,
         caminho_banco: str | Path | None = None,
         alertas_ativos: bool = False,
+        monitor_sondas_ativo: bool = False,
+        limite_sem_comunicacao: int = (
+            LIMITE_SEM_COMUNICACAO_SEGUNDOS
+        ),
+        intervalo_monitor_sondas: int = (
+            INTERVALO_VERIFICACAO_SEGUNDOS
+        ),
     ) -> None:
         """Configura o servidor sem iniciar o atendimento.
 
         O servidor não abre a porta durante a construção do objeto.
         A porta é aberta somente quando iniciar() é executado.
 
-        alertas_ativos fica desabilitado por padrão para que testes
-        automatizados não enviem mensagens reais pelo Telegram.
+        Alertas e monitor ficam desabilitados por padrão para que os
+        testes automatizados não enviem mensagens reais nem criem uma
+        thread que continue sendo executada após os testes.
         """
 
         self.host = host
         self.porta = porta
         self.caminho_banco = caminho_banco
         self.alertas_ativos = alertas_ativos
+        self.monitor_sondas_ativo = (
+            monitor_sondas_ativo
+        )
+        self.limite_sem_comunicacao = (
+            limite_sem_comunicacao
+        )
+        self.intervalo_monitor_sondas = (
+            intervalo_monitor_sondas
+        )
 
         self._socket_servidor: socket.socket | None = None
         self._encerrando = threading.Event()
         self._pronto = threading.Event()
 
         self._clientes: set[socket.socket] = set()
-        self._threads_clientes: set[threading.Thread] = set()
+        self._threads_clientes: set[
+            threading.Thread
+        ] = set()
         self._bloqueio_clientes = threading.Lock()
+
+        self._monitor_sondas: (
+            MonitorComunicacaoSondas | None
+        ) = None
 
     def iniciar(self) -> None:
         """Inicializa o banco e começa a aceitar conexões."""
@@ -106,19 +206,35 @@ class ServidorTCP:
             LIMITE_CONEXOES_PENDENTES
         )
 
-        # Permite verificar periodicamente se o encerramento foi pedido.
-        servidor.settimeout(0.5)
+        servidor.settimeout(
+            0.5
+        )
 
         self._socket_servidor = servidor
 
-        # Quando a porta configurada é zero, o sistema escolhe uma
-        # porta livre. Isso é utilizado pelos testes automatizados.
         self.porta = servidor.getsockname()[1]
 
         self._pronto.set()
 
+        if self.monitor_sondas_ativo:
+            self._monitor_sondas = (
+                MonitorComunicacaoSondas(
+                    caminho_banco=self.caminho_banco,
+                    limite_segundos=(
+                        self.limite_sem_comunicacao
+                    ),
+                    intervalo_segundos=(
+                        self.intervalo_monitor_sondas
+                    ),
+                    alertas_ativos=self.alertas_ativos,
+                )
+            )
+
+            self._monitor_sondas.iniciar()
+
         logger.info(
-            "Servidor TCP escutando em %s:%s | alertas: %s",
+            "Servidor TCP escutando em %s:%s | "
+            "alertas: %s | monitor de sondas: %s",
             self.host,
             self.porta,
             (
@@ -126,14 +242,21 @@ class ServidorTCP:
                 if self.alertas_ativos
                 else "desativados"
             ),
+            (
+                "ativo"
+                if self.monitor_sondas_ativo
+                else "desativado"
+            ),
         )
 
         try:
             while not self._encerrando.is_set():
                 try:
                     conexao, endereco = servidor.accept()
+
                 except socket.timeout:
                     continue
+
                 except OSError:
                     if self._encerrando.is_set():
                         break
@@ -141,11 +264,16 @@ class ServidorTCP:
                     raise
 
                 with self._bloqueio_clientes:
-                    self._clientes.add(conexao)
+                    self._clientes.add(
+                        conexao
+                    )
 
                 thread = threading.Thread(
                     target=self._atender_cliente,
-                    args=(conexao, endereco),
+                    args=(
+                        conexao,
+                        endereco,
+                    ),
                     daemon=True,
                     name=(
                         f"cliente-"
@@ -154,7 +282,9 @@ class ServidorTCP:
                 )
 
                 with self._bloqueio_clientes:
-                    self._threads_clientes.add(thread)
+                    self._threads_clientes.add(
+                        thread
+                    )
 
                 thread.start()
 
@@ -167,7 +297,9 @@ class ServidorTCP:
     ) -> bool:
         """Aguarda o servidor começar a escutar."""
 
-        return self._pronto.wait(timeout)
+        return self._pronto.wait(
+            timeout
+        )
 
     def _enviar_resposta(
         self,
@@ -177,7 +309,9 @@ class ServidorTCP:
         """Codifica e envia uma resposta completa."""
 
         conexao.sendall(
-            codificar_resposta(resposta)
+            codificar_resposta(
+                resposta
+            )
         )
 
     def _atender_cliente(
@@ -197,9 +331,9 @@ class ServidorTCP:
 
         try:
             with conexao:
-                # makefile permite ler uma linha de cada vez,
-                # conforme definido no protocolo do NetSonda.
-                with conexao.makefile("rb") as entrada:
+                with conexao.makefile(
+                    "rb"
+                ) as entrada:
                     while not self._encerrando.is_set():
                         linha = entrada.readline(
                             TAMANHO_MAXIMO_LINHA + 2
@@ -218,17 +352,22 @@ class ServidorTCP:
                             resposta = processar_mensagem(
                                 mensagem=mensagem,
                                 estado=estado,
-                                caminho_banco=self.caminho_banco,
-                                enviar_alertas=self.alertas_ativos,
+                                caminho_banco=(
+                                    self.caminho_banco
+                                ),
+                                enviar_alertas=(
+                                    self.alertas_ativos
+                                ),
                             )
 
                         except ErroProtocolo as erro:
                             resposta = erro.para_resposta()
 
-                            # Falha de autenticação e excesso de tamanho
-                            # encerram a conexão por segurança.
                             fechar_conexao = (
-                                erro.codigo in {401, 413}
+                                erro.codigo in {
+                                    401,
+                                    413,
+                                }
                             )
 
                             logger.warning(
@@ -262,6 +401,7 @@ class ServidorTCP:
                                 conexao,
                                 resposta,
                             )
+
                         except OSError:
                             break
 
@@ -279,7 +419,10 @@ class ServidorTCP:
 
         finally:
             with self._bloqueio_clientes:
-                self._clientes.discard(conexao)
+                self._clientes.discard(
+                    conexao
+                )
+
                 self._threads_clientes.discard(
                     threading.current_thread()
                 )
@@ -291,10 +434,16 @@ class ServidorTCP:
             )
 
     def parar(self) -> None:
-        """Encerra o servidor e libera as conexões abertas."""
+        """Encerra servidor, monitor e conexões abertas."""
 
         self._encerrando.set()
         self._pronto.clear()
+
+        monitor = self._monitor_sondas
+        self._monitor_sondas = None
+
+        if monitor is not None:
+            monitor.parar()
 
         servidor = self._socket_servidor
         self._socket_servidor = None
@@ -306,8 +455,13 @@ class ServidorTCP:
                 pass
 
         with self._bloqueio_clientes:
-            clientes = list(self._clientes)
-            threads = list(self._threads_clientes)
+            clientes = list(
+                self._clientes
+            )
+
+            threads = list(
+                self._threads_clientes
+            )
 
         for cliente in clientes:
             try:
@@ -326,7 +480,9 @@ class ServidorTCP:
 
         for thread in threads:
             if thread is not thread_atual:
-                thread.join(timeout=2)
+                thread.join(
+                    timeout=2
+                )
 
         logger.info(
             "Servidor TCP encerrado."
@@ -341,48 +497,56 @@ def executar_servidor() -> None:
         HOST_PADRAO,
     )
 
-    porta_texto = os.environ.get(
+    porta = ler_inteiro_positivo_ambiente(
         "NETSONDA_TCP_PORT",
-        str(PORTA_PADRAO),
+        PORTA_PADRAO,
     )
 
-    try:
-        porta = int(porta_texto)
-    except ValueError as erro:
-        raise RuntimeError(
-            "NETSONDA_TCP_PORT deve ser um número inteiro."
-        ) from erro
-
-    # Na execução normal, os alertas ficam ativos por padrão.
-    #
-    # Podem ser desativados temporariamente com:
-    #
-    # $env:NETSONDA_ALERTAS_ATIVOS = "0"
-    alertas_texto = os.environ.get(
+    alertas_ativos = ler_booleano_ambiente(
         "NETSONDA_ALERTAS_ATIVOS",
-        "1",
-    ).strip().lower()
+        True,
+    )
 
-    alertas_ativos = alertas_texto in {
-        "1",
-        "true",
-        "sim",
-        "yes",
-        "on",
-    }
+    monitor_sondas_ativo = ler_booleano_ambiente(
+        "NETSONDA_MONITOR_SONDAS_ATIVO",
+        True,
+    )
+
+    limite_sem_comunicacao = (
+        ler_inteiro_positivo_ambiente(
+            "NETSONDA_LIMITE_SEM_COMUNICACAO",
+            LIMITE_SEM_COMUNICACAO_SEGUNDOS,
+        )
+    )
+
+    intervalo_monitor_sondas = (
+        ler_inteiro_positivo_ambiente(
+            "NETSONDA_INTERVALO_MONITOR_SONDAS",
+            INTERVALO_VERIFICACAO_SEGUNDOS,
+        )
+    )
 
     servidor = ServidorTCP(
         host=host,
         porta=porta,
         alertas_ativos=alertas_ativos,
+        monitor_sondas_ativo=monitor_sondas_ativo,
+        limite_sem_comunicacao=(
+            limite_sem_comunicacao
+        ),
+        intervalo_monitor_sondas=(
+            intervalo_monitor_sondas
+        ),
     )
 
     try:
         servidor.iniciar()
+
     except KeyboardInterrupt:
         logger.info(
             "Interrupção solicitada pelo usuário."
         )
+
     finally:
         servidor.parar()
 
