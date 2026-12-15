@@ -1,0 +1,315 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+
+<head>
+    <meta charset="UTF-8">
+
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+
+    <meta name="description" content="Painel de monitoramento em tempo real do NetSonda">
+
+    <title>NetSonda | Painel de Monitoramento</title>
+
+    <link rel="stylesheet" href="style.css">
+</head>
+
+<body>
+    <header class="cabecalho">
+        <div class="cabecalho-conteudo">
+            <div>
+                <p class="cabecalho-subtitulo">
+                    MONITORAMENTO DE REDE
+                </p>
+
+                <h1>NetSonda</h1>
+
+                <p class="cabecalho-descricao">
+                    Estado das sondas, serviços monitorados
+                    e incidentes em tempo real
+                </p>
+            </div>
+
+            <div id="estado-conexao" class="conexao conexao-aguardando" role="status" aria-live="polite">
+                <span class="conexao-indicador"></span>
+
+                <div>
+                    <strong id="conexao-titulo">
+                        Conectando
+                    </strong>
+
+                    <small id="conexao-detalhe">
+                        Aguardando o servidor WebSocket
+                    </small>
+                </div>
+            </div>
+        </div>
+    </header>
+
+    <main class="conteudo">
+        <section id="mensagem-erro" class="mensagem mensagem-oculta" role="alert"></section>
+
+        <section class="barra-atualizacao" aria-label="Informações da atualização">
+            <span>
+                Atualização automática a cada 5 segundos
+            </span>
+
+            <span>
+                Último snapshot:
+                <strong id="ultima-atualizacao">
+                    aguardando dados
+                </strong>
+            </span>
+        </section>
+
+        <section class="secao" aria-labelledby="titulo-resumo">
+            <div class="secao-cabecalho">
+                <div>
+                    <p class="secao-indice">VISÃO GERAL</p>
+                    <h2 id="titulo-resumo">Resumo do sistema</h2>
+                </div>
+            </div>
+
+            <div id="cartoes-resumo" class="grade-resumo">
+                <article class="cartao cartao-neutro">
+                    <span class="cartao-rotulo">
+                        Sondas
+                    </span>
+
+                    <strong id="resumo-total-sondas" class="cartao-valor">
+                        —
+                    </strong>
+
+                    <span class="cartao-detalhe">
+                        cadastradas e ativas
+                    </span>
+                </article>
+
+                <article class="cartao cartao-online">
+                    <span class="cartao-rotulo">
+                        Alvos online
+                    </span>
+
+                    <strong id="resumo-online" class="cartao-valor">
+                        —
+                    </strong>
+
+                    <span class="cartao-detalhe">
+                        serviços funcionando
+                    </span>
+                </article>
+
+                <article class="cartao cartao-offline">
+                    <span class="cartao-rotulo">
+                        Alvos offline
+                    </span>
+
+                    <strong id="resumo-offline" class="cartao-valor">
+                        —
+                    </strong>
+
+                    <span class="cartao-detalhe">
+                        falhas confirmadas
+                    </span>
+                </article>
+
+                <article class="cartao cartao-alerta">
+                    <span class="cartao-rotulo">
+                        Sem comunicação
+                    </span>
+
+                    <strong id="resumo-sem-comunicacao" class="cartao-valor">
+                        —
+                    </strong>
+
+                    <span class="cartao-detalhe">
+                        alvos desatualizados
+                    </span>
+                </article>
+
+                <article class="cartao cartao-neutro">
+                    <span class="cartao-rotulo">
+                        Desconhecidos
+                    </span>
+
+                    <strong id="resumo-desconhecido" class="cartao-valor">
+                        —
+                    </strong>
+
+                    <span class="cartao-detalhe">
+                        ainda sem medição
+                    </span>
+                </article>
+
+                <article class="cartao cartao-incidente">
+                    <span class="cartao-rotulo">
+                        Incidentes abertos
+                    </span>
+
+                    <strong id="resumo-incidentes" class="cartao-valor">
+                        —
+                    </strong>
+
+                    <span class="cartao-detalhe">
+                        aguardando retorno
+                    </span>
+                </article>
+            </div>
+        </section>
+
+        <section class="secao" aria-labelledby="titulo-sondas">
+            <div class="secao-cabecalho">
+                <div>
+                    <p class="secao-indice">SONDAS</p>
+                    <h2 id="titulo-sondas">
+                        Comunicação das sondas
+                    </h2>
+                </div>
+
+                <span id="quantidade-sondas" class="contador">
+                    0 sondas
+                </span>
+            </div>
+
+            <div id="lista-sondas" class="grade-sondas">
+                <div class="estado-vazio">
+                    Aguardando dados das sondas.
+                </div>
+            </div>
+        </section>
+
+        <section class="secao" aria-labelledby="titulo-alvos">
+            <div class="secao-cabecalho">
+                <div>
+                    <p class="secao-indice">SERVIÇOS</p>
+                    <h2 id="titulo-alvos">
+                        Alvos monitorados
+                    </h2>
+                </div>
+
+                <span id="quantidade-alvos" class="contador">
+                    0 alvos
+                </span>
+            </div>
+
+            <div class="tabela-container">
+                <table>
+                    <thead>
+                        <tr>
+                            <th>Estado</th>
+                            <th>Sonda</th>
+                            <th>Alvo</th>
+                            <th>Tipo</th>
+                            <th>Endereço</th>
+                            <th>Latência</th>
+                            <th>Última medição</th>
+                            <th>Detalhe</th>
+                        </tr>
+                    </thead>
+
+                    <tbody id="tabela-alvos">
+                        <tr>
+                            <td colspan="8" class="estado-vazio-tabela">
+                                Aguardando dados dos alvos.
+                            </td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+        </section>
+
+        <section class="secao" aria-labelledby="titulo-incidentes">
+            <div class="secao-cabecalho">
+                <div>
+                    <p class="secao-indice">HISTÓRICO</p>
+                    <h2 id="titulo-incidentes">
+                        Incidentes dos alvos
+                    </h2>
+                </div>
+
+                <span id="quantidade-incidentes" class="contador">
+                    0 incidentes
+                </span>
+            </div>
+
+            <div class="tabela-container">
+                <table>
+                    <thead>
+                        <tr>
+                            <th>Situação</th>
+                            <th>Sonda</th>
+                            <th>Alvo</th>
+                            <th>Início</th>
+                            <th>Fim</th>
+                            <th>Duração</th>
+                            <th>Motivo</th>
+                        </tr>
+                    </thead>
+
+                    <tbody id="tabela-incidentes">
+                        <tr>
+                            <td colspan="7" class="estado-vazio-tabela">
+                                Nenhum incidente recebido.
+                            </td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+        </section>
+
+        <section class="secao" aria-labelledby="titulo-incidentes-sondas">
+            <div class="secao-cabecalho">
+                <div>
+                    <p class="secao-indice">
+                        COMUNICAÇÃO
+                    </p>
+
+                    <h2 id="titulo-incidentes-sondas">
+                        Perdas de comunicação das sondas
+                    </h2>
+                </div>
+
+                <span id="quantidade-incidentes-sondas" class="contador">
+                    0 incidentes
+                </span>
+            </div>
+
+            <div class="tabela-container">
+                <table>
+                    <thead>
+                        <tr>
+                            <th>Situação</th>
+                            <th>Sonda</th>
+                            <th>Última medição</th>
+                            <th>Início da perda</th>
+                            <th>Restabelecimento</th>
+                            <th>Duração</th>
+                            <th>Motivo</th>
+                        </tr>
+                    </thead>
+
+                    <tbody id="tabela-incidentes-sondas">
+                        <tr>
+                            <td colspan="7" class="estado-vazio-tabela">
+                                Nenhuma perda de comunicação recebida.
+                            </td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+        </section>
+    </main>
+
+    <footer class="rodape">
+        <p>
+            NetSonda — Sistema distribuído de monitoramento de rede
+        </p>
+
+        <p>
+            Atualizações entregues pelo servidor WebSocket
+        </p>
+    </footer>
+
+    <script src="app.js"></script>
+</body>
+
+</html>
