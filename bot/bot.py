@@ -288,6 +288,7 @@ class ClienteApiNetSonda:
     def consultar_incidentes(
         self,
         limite: int,
+        tipo: str | None = None,
     ) -> dict[str, Any]:
         """Consulta os incidentes mais recentes."""
 
@@ -295,10 +296,58 @@ class ClienteApiNetSonda:
             f"{self._api_url}/api/incidentes",
             params={
                 "limite": limite,
+                **({"tipo": tipo} if tipo else {}),
             },
             timeout=self._timeout_http,
         )
 
+        resposta.raise_for_status()
+        return resposta.json()
+
+    def consultar_disponibilidade(
+        self,
+        dias: int,
+    ) -> dict[str, Any]:
+        """Consulta a disponibilidade dos alvos no período."""
+
+        resposta = self._sessao.get(
+            f"{self._api_url}/api/disponibilidade",
+            params={"dias": dias},
+            timeout=self._timeout_http,
+        )
+        resposta.raise_for_status()
+        return resposta.json()
+
+    def consultar_sondas(self) -> dict[str, Any]:
+        """Consulta as sondas cadastradas e sua comunicação."""
+
+        resposta = self._sessao.get(
+            f"{self._api_url}/api/sondas",
+            timeout=self._timeout_http,
+        )
+        resposta.raise_for_status()
+        return resposta.json()
+
+    def enviar_comando_sonda(
+        self,
+        tipo: str,
+        parametros: dict[str, Any],
+        sonda: str | None,
+        solicitado_por: str | None,
+    ) -> dict[str, Any]:
+        """Enfileira um comando remoto por uma rota protegida."""
+
+        resposta = self._sessao.post(
+            f"{self._api_url}/api/comandos/sondas",
+            headers={"X-API-Key": self._api_key},
+            json={
+                "tipo": tipo,
+                "parametros": parametros,
+                "sonda": sonda,
+                "solicitado_por": solicitado_por,
+            },
+            timeout=self._timeout_http,
+        )
         resposta.raise_for_status()
         return resposta.json()
 
@@ -597,6 +646,201 @@ def formatar_historico(
     return "\n".join(linhas).rstrip()
 
 
+def formatar_disponibilidade(dados: dict[str, Any]) -> str:
+    """Transforma a disponibilidade da API em mensagem curta."""
+
+    alvos = dados.get("alvos", [])
+    dias = dados.get("dias", "-")
+
+    if not isinstance(alvos, list) or not alvos:
+        return "Nenhum alvo foi encontrado para o período."
+
+    linhas = [f"📊 DISPONIBILIDADE — {dias} DIA(S)", ""]
+
+    for alvo in alvos:
+        percentual = alvo.get("disponibilidade_percentual")
+
+        if percentual is None:
+            texto = "sem dados"
+        else:
+            texto = f"{float(percentual):.2f}%"
+
+        linhas.extend(
+            [
+                f"• {alvo.get('alvo', '-')}",
+                f"  Sonda: {alvo.get('sonda', '-')}",
+                f"  Disponibilidade: {texto}",
+                f"  Medições: {alvo.get('total_medicoes', 0)}",
+                "",
+            ]
+        )
+
+    return "\n".join(linhas).rstrip()
+
+
+def formatar_sondas(dados: dict[str, Any]) -> str:
+    """Transforma a lista de sondas em mensagem legível."""
+
+    sondas = dados.get("sondas", [])
+
+    if not isinstance(sondas, list) or not sondas:
+        return "Nenhuma sonda ativa foi encontrada."
+
+    linhas = ["🛰️ SONDAS DO NETSONDA", ""]
+
+    for sonda in sondas:
+        estado = sonda.get("estado", "desconhecido")
+        icone = "🟢" if estado == "online" else "🟠"
+        linhas.extend(
+            [
+                f"{icone} {sonda.get('identificador', '-')}",
+                f"Descrição: {sonda.get('descricao') or '-'}",
+                f"Estado: {estado}",
+                f"Alvos ativos: {sonda.get('total_alvos', 0)}",
+                (
+                    "Última medição: "
+                    + formatar_instante(sonda.get("ultima_medicao"))
+                ),
+                "",
+            ]
+        )
+
+    return "\n".join(linhas).rstrip()
+
+
+def validar_dias(argumentos: list[str]) -> int:
+    """Valida o período do comando /disponibilidade."""
+
+    if len(argumentos) != 1:
+        raise ValueError("Uso correto: /disponibilidade DIAS.")
+
+    try:
+        dias = int(argumentos[0])
+    except ValueError as erro:
+        raise ValueError("A quantidade de dias deve ser inteira.") from erro
+
+    if dias < 1 or dias > 3650:
+        raise ValueError("A quantidade de dias deve estar entre 1 e 3650.")
+
+    return dias
+
+
+def interpretar_historico(
+    argumentos: list[str],
+) -> tuple[int, str | None]:
+    """Aceita /historico, /historico N e /historico TIPO [N]."""
+
+    if not argumentos:
+        return LIMITE_PADRAO_HISTORICO, None
+
+    primeiro = argumentos[0].lower()
+
+    if primeiro in {"tcp", "dns", "http"}:
+        limite = validar_limite_historico(argumentos[1:])
+        return limite, primeiro
+
+    return validar_limite_historico(argumentos), None
+
+
+def separar_host_porta(valor: str) -> tuple[str, int]:
+    """Separa HOST:PORTA usado em /alvo add."""
+
+    if ":" not in valor:
+        raise ValueError("Informe o destino no formato HOST:PORTA.")
+
+    host, porta_texto = valor.rsplit(":", 1)
+
+    if not host.strip():
+        raise ValueError("O host do alvo não pode ficar vazio.")
+
+    try:
+        porta = int(porta_texto)
+    except ValueError as erro:
+        raise ValueError("A porta do alvo deve ser inteira.") from erro
+
+    if porta < 1 or porta > 65535:
+        raise ValueError("A porta deve estar entre 1 e 65535.")
+
+    return host.strip(), porta
+
+
+def interpretar_comando_remoto(
+    comando: str,
+    argumentos: list[str],
+) -> tuple[str, dict[str, Any], str | None]:
+    """Valida a sintaxe Telegram e cria o comando destinado à placa."""
+
+    if comando == "/alvo":
+        if not argumentos:
+            raise ValueError(
+                "Use /alvo add NOME HOST:PORTA [SONDA] ou "
+                "/alvo del NOME [SONDA]."
+            )
+
+        acao = argumentos[0].lower()
+
+        if acao == "add" and len(argumentos) in {3, 4}:
+            host, porta = separar_host_porta(argumentos[2])
+            sonda = argumentos[3] if len(argumentos) == 4 else None
+            return (
+                "alvo_add",
+                {
+                    "nome": argumentos[1],
+                    "tipo": "tcp",
+                    "host": host,
+                    "porta": porta,
+                },
+                sonda,
+            )
+
+        if acao == "del" and len(argumentos) in {2, 3}:
+            sonda = argumentos[2] if len(argumentos) == 3 else None
+            return "alvo_del", {"nome": argumentos[1]}, sonda
+
+        raise ValueError(
+            "Use /alvo add NOME HOST:PORTA [SONDA] ou "
+            "/alvo del NOME [SONDA]."
+        )
+
+    if comando == "/intervalo":
+        if len(argumentos) not in {1, 2}:
+            raise ValueError("Use /intervalo SEGUNDOS [SONDA].")
+
+        try:
+            segundos = int(argumentos[0])
+        except ValueError as erro:
+            raise ValueError("O intervalo deve ser inteiro.") from erro
+
+        if segundos < 10 or segundos > 3600:
+            raise ValueError("O intervalo deve ficar entre 10 e 3600 segundos.")
+
+        sonda = argumentos[1] if len(argumentos) == 2 else None
+        return "intervalo", {"segundos": segundos}, sonda
+
+    if comando == "/testar":
+        if len(argumentos) > 1:
+            raise ValueError("Use /testar [SONDA].")
+
+        return "testar", {}, argumentos[0] if argumentos else None
+
+    if comando == "/silenciar":
+        if len(argumentos) not in {1, 2}:
+            raise ValueError("Use /silenciar MINUTOS [SONDA].")
+
+        try:
+            minutos = int(argumentos[0])
+        except ValueError as erro:
+            raise ValueError("A duração deve ser inteira.") from erro
+
+        if minutos < 1 or minutos > 1440:
+            raise ValueError("A duração deve ficar entre 1 e 1440 minutos.")
+
+        sonda = argumentos[1] if len(argumentos) == 2 else None
+        return "silenciar", {"minutos": minutos}, sonda
+
+    raise ValueError("Comando remoto desconhecido.")
+
+
 def mensagem_ajuda() -> str:
     """Retorna a lista de comandos permitidos."""
 
@@ -606,6 +850,15 @@ def mensagem_ajuda() -> str:
         "/status - mostra o estado atual dos alvos\n"
         "/historico - mostra os 10 incidentes mais recentes\n"
         "/historico N - mostra até N incidentes, máximo 50\n"
+        "/historico TIPO [N] - filtra por tcp, dns ou http\n"
+        "/disponibilidade DIAS - calcula a disponibilidade\n"
+        "/sondas - mostra as sondas e sua comunicação\n\n"
+        "Comandos enviados à placa:\n"
+        "/alvo add NOME HOST:PORTA [SONDA]\n"
+        "/alvo del NOME [SONDA]\n"
+        "/intervalo SEGUNDOS [SONDA]\n"
+        "/testar [SONDA]\n"
+        "/silenciar MINUTOS [SONDA]\n"
         "/ajuda - mostra esta mensagem"
     )
 
@@ -740,15 +993,51 @@ class ProcessadorBot:
                 resposta = formatar_status(dados)
 
             elif comando == "/historico":
-                limite = validar_limite_historico(
+                limite, tipo = interpretar_historico(
                     argumentos
                 )
 
                 dados = self.api.consultar_incidentes(
-                    limite
+                    limite,
+                    tipo=tipo,
                 )
 
                 resposta = formatar_historico(dados)
+
+            elif comando == "/disponibilidade":
+                dias = validar_dias(argumentos)
+                dados = self.api.consultar_disponibilidade(dias)
+                resposta = formatar_disponibilidade(dados)
+
+            elif comando == "/sondas":
+                if argumentos:
+                    raise ValueError("Uso correto: /sondas.")
+
+                dados = self.api.consultar_sondas()
+                resposta = formatar_sondas(dados)
+
+            elif comando in {
+                "/alvo",
+                "/intervalo",
+                "/testar",
+                "/silenciar",
+            }:
+                tipo, parametros, sonda = interpretar_comando_remoto(
+                    comando,
+                    argumentos,
+                )
+                dados = self.api.enviar_comando_sonda(
+                    tipo=tipo,
+                    parametros=parametros,
+                    sonda=sonda,
+                    solicitado_por=usuario or chat_id,
+                )
+                resposta = (
+                    "✅ Comando aceito e aguardando a placa.\n"
+                    f"Sonda: {dados.get('sonda', '-')}\n"
+                    f"Comando: {dados.get('tipo', tipo)}\n"
+                    f"ID: {dados.get('comando_id', '-')}"
+                )
 
             else:
                 resposta = (

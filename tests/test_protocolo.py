@@ -8,6 +8,7 @@ from pathlib import Path
 
 from servidor.banco import conectar
 from servidor.banco import inicializar_banco
+from servidor.comandos_sondas import enfileirar_comando
 from servidor.protocolo import ErroProtocolo
 from servidor.protocolo import codificar_resposta
 from servidor.protocolo import decodificar_linha
@@ -245,6 +246,41 @@ class TestProtocolo(unittest.TestCase):
         self.assertIsNotNone(
             resposta["incidente_id"]
         )
+
+    def test_entrega_e_confirma_comando_remoto(self):
+        """A sonda autenticada deve consumir e confirmar a fila."""
+
+        self.autenticar()
+        criado = enfileirar_comando(
+            tipo="testar",
+            parametros={},
+            identificador_sonda="LAB1",
+            caminho_banco=self.banco,
+        )
+
+        entrega = processar_mensagem(
+            {"tipo_mensagem": "buscar_comando"},
+            self.estado,
+            self.banco,
+        )
+
+        self.assertEqual(
+            entrega["comando"]["comando_id"],
+            criado["comando_id"],
+        )
+
+        confirmacao = processar_mensagem(
+            {
+                "tipo_mensagem": "resultado_comando",
+                "comando_id": criado["comando_id"],
+                "sucesso": True,
+                "resultado": "Ciclo solicitado.",
+            },
+            self.estado,
+            self.banco,
+        )
+
+        self.assertTrue(confirmacao["ok"])
 
 
 if __name__ == "__main__":

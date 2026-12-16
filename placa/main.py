@@ -36,6 +36,7 @@ from testes_rede import executar_todos
 TAMANHO_LEITURA_SOCKET = 256
 TAMANHO_MAXIMO_RESPOSTA = 16 * 1024
 TIMEOUT_SERVIDOR_SEGUNDOS = 10
+ARQUIVO_ESTADO_REMOTO = "estado_remoto.json"
 
 
 class LeitorLinhas:
@@ -164,6 +165,64 @@ def validar_configuracao():
         raise ValueError(
             "Configure pelo menos dois tipos de alvo."
         )
+
+
+def carregar_estado_remoto():
+    """Combina a configuração original com alterações persistidas."""
+
+    estado = {
+        "intervalo": config.INTERVALO_SEGUNDOS,
+        "alvos_adicionados": [],
+        "alvos_removidos": [],
+    }
+
+    try:
+        with open(ARQUIVO_ESTADO_REMOTO, "r") as arquivo:
+            carregado = json.load(arquivo)
+
+        if isinstance(carregado, dict):
+            estado.update(carregado)
+    except OSError:
+        pass
+    except Exception as erro:
+        print("Estado remoto inválido, ignorado:", erro)
+
+    removidos = [
+        str(nome).lower()
+        for nome in estado.get("alvos_removidos", [])
+    ]
+
+    alvos = [
+        dict(alvo)
+        for alvo in config.ALVOS
+        if str(alvo.get("nome", "")).lower() not in removidos
+    ]
+
+    for adicionado in estado.get("alvos_adicionados", []):
+        if not isinstance(adicionado, dict):
+            continue
+
+        nome = str(adicionado.get("nome", "")).lower()
+        alvos = [
+            alvo
+            for alvo in alvos
+            if str(alvo.get("nome", "")).lower() != nome
+        ]
+        alvos.append(dict(adicionado))
+
+    intervalo = estado.get("intervalo", config.INTERVALO_SEGUNDOS)
+
+    if not isinstance(intervalo, int) or intervalo < 10:
+        intervalo = config.INTERVALO_SEGUNDOS
+
+    return estado, alvos, intervalo
+
+
+def salvar_estado_remoto(estado):
+    """Persiste alterações para que sobrevivam ao reinício da placa."""
+
+    with open(ARQUIVO_ESTADO_REMOTO, "w") as arquivo:
+        json.dump(estado, arquivo)
 
 
 def descricao_status_wifi(codigo):
@@ -526,12 +585,16 @@ def autenticar_sonda(
 def cadastrar_alvos(
     conexao,
     leitor,
+    alvos_configurados=None,
 ):
     """Cadastra os alvos e guarda os IDs retornados."""
 
     alvos_cadastrados = []
 
-    for alvo_configurado in config.ALVOS:
+    if alvos_configurados is None:
+        alvos_configurados = config.ALVOS
+
+    for alvo_configurado in alvos_configurados:
         mensagem = {
             "tipo_mensagem": "alvo",
             "nome": alvo_configurado["nome"],
@@ -710,8 +773,207 @@ def executar_ciclo(
     return resultados
 
 
+def confirmar_comando(
+    conexao,
+    leitor,
+    comando_id,
+    sucesso,
+    resultado,
+):
+    """Envia ao servidor o resultado de um comando remoto."""
+
+    trocar_mensagem(
+        conexao,
+        leitor,
+        {
+            "tipo_mensagem": "resultado_comando",
+            "comando_id": comando_id,
+            "sucesso": bool(sucesso),
+            "resultado": str(resultado),
+        },
+    )
+
+
+def cadastrar_um_alvo(conexao, leitor, alvo):
+    """Cadastra um único alvo e devolve sua cópia com ID."""
+
+    cadastrados = cadastrar_alvos(
+        conexao,
+        leitor,
+        [alvo],
+    )
+    return cadastrados[0]
+
+
+def executar_comando_remoto(
+    conexao,
+    leitor,
+    comando,
+    estado_remoto,
+    alvos,
+    intervalo,
+    hardware,
+):
+    """Aplica um comando recebido e retorna o novo estado da sessão."""
+
+    tipo = comando.get("tipo")
+    parametros = comando.get("parametros") or {}
+    executar_imediatamente = False
+
+    if tipo == "intervalo":
+        intervalo = int(parametros["segundos"])
+        estado_remoto["intervalo"] = intervalo
+        salvar_estado_remoto(estado_remoto)
+        texto = "Intervalo alterado para {} segundos.".format(intervalo)
+
+    elif tipo == "testar":
+        executar_imediatamente = True
+        texto = "Novo ciclo de testes solicitado."
+
+    elif tipo == "silenciar":
+        minutos = int(parametros["minutos"])
+        hardware.silenciar_por(minutos)
+        texto = "Buzzer silenciado por {} minutos.".format(minutos)
+
+    elif tipo == "alvo_add":
+        nome = str(parametros["nome"])
+        novo = {
+            "nome": nome,
+            "tipo": str(parametros.get("tipo", "tcp")),
+            "host": str(parametros["host"]),
+            "porta": int(parametros["porta"]),
+        }
+
+        alvos = [
+            alvo
+            for alvo in alvos
+            if str(alvo.get("nome", "")).lower() != nome.lower()
+        ]
+
+        if len(alvos) >= 25:
+            raise ValueError("A placa já possui o máximo de 25 alvos.")
+
+        alvos.append(cadastrar_um_alvo(conexao, leitor, novo))
+
+        adicionados = estado_remoto.setdefault("alvos_adicionados", [])
+        adicionados[:] = [
+            alvo
+            for alvo in adicionados
+            if str(alvo.get("nome", "")).lower() != nome.lower()
+        ]
+        adicionados.append(novo)
+
+        removidos = estado_remoto.setdefault("alvos_removidos", [])
+        removidos[:] = [
+            item for item in removidos if str(item).lower() != nome.lower()
+        ]
+        salvar_estado_remoto(estado_remoto)
+        hardware.reconfigurar_quantidade_alvos(len(alvos))
+        executar_imediatamente = True
+        texto = "Alvo {} adicionado.".format(nome)
+
+    elif tipo == "alvo_del":
+        nome = str(parametros["nome"])
+        novos_alvos = [
+            alvo
+            for alvo in alvos
+            if str(alvo.get("nome", "")).lower() != nome.lower()
+        ]
+
+        if len(novos_alvos) == len(alvos):
+            removidos_atuais = [
+                str(item).lower()
+                for item in estado_remoto.get("alvos_removidos", [])
+            ]
+
+            if nome.lower() in removidos_atuais:
+                texto = "Alvo {} já estava removido.".format(nome)
+                print("Comando remoto:", texto)
+                return alvos, intervalo, False, texto
+
+            raise ValueError("O alvo informado não existe na placa.")
+
+        if not novos_alvos:
+            raise ValueError("A placa precisa manter pelo menos um alvo.")
+
+        alvos = novos_alvos
+        adicionados = estado_remoto.setdefault("alvos_adicionados", [])
+        adicionados[:] = [
+            alvo
+            for alvo in adicionados
+            if str(alvo.get("nome", "")).lower() != nome.lower()
+        ]
+
+        removidos = estado_remoto.setdefault("alvos_removidos", [])
+
+        if nome.lower() not in [str(item).lower() for item in removidos]:
+            removidos.append(nome)
+
+        salvar_estado_remoto(estado_remoto)
+        hardware.reconfigurar_quantidade_alvos(len(alvos))
+        texto = "Alvo {} removido.".format(nome)
+
+    else:
+        raise ValueError("Tipo de comando remoto desconhecido.")
+
+    print("Comando remoto:", texto)
+    return alvos, intervalo, executar_imediatamente, texto
+
+
+def buscar_e_executar_comandos(
+    conexao,
+    leitor,
+    estado_remoto,
+    alvos,
+    intervalo,
+    hardware,
+):
+    """Consome todos os comandos disponíveis para a sonda."""
+
+    executar_imediatamente = False
+
+    while True:
+        resposta = trocar_mensagem(
+            conexao,
+            leitor,
+            {"tipo_mensagem": "buscar_comando"},
+        )
+        comando = resposta.get("comando")
+
+        if not comando:
+            break
+
+        comando_id = comando.get("comando_id")
+
+        try:
+            alvos, intervalo, executar_agora, texto = executar_comando_remoto(
+                conexao,
+                leitor,
+                comando,
+                estado_remoto,
+                alvos,
+                intervalo,
+                hardware,
+            )
+            executar_imediatamente = executar_imediatamente or executar_agora
+            confirmar_comando(
+                conexao, leitor, comando_id, True, texto
+            )
+        except Exception as erro:
+            texto = "Falha ao executar comando: {}".format(erro)
+            print(texto)
+            confirmar_comando(
+                conexao, leitor, comando_id, False, texto
+            )
+
+    return alvos, intervalo, executar_imediatamente
+
+
 def executar_sessao(
     hardware,
+    estado_remoto,
+    alvos_configurados,
+    intervalo_inicial,
 ):
     """Mantém uma sessão autenticada enquanto estiver ativa."""
 
@@ -731,7 +993,10 @@ def executar_sessao(
         alvos = cadastrar_alvos(
             conexao,
             leitor,
+            alvos_configurados,
         )
+
+        intervalo = intervalo_inicial
 
         print()
         print(
@@ -748,14 +1013,26 @@ def executar_sessao(
                 hardware,
             )
 
+            alvos, intervalo, executar_agora = buscar_e_executar_comandos(
+                conexao,
+                leitor,
+                estado_remoto,
+                alvos,
+                intervalo,
+                hardware,
+            )
+
+            if executar_agora:
+                continue
+
             print(
                 "Próximo ciclo em {} segundos.".format(
-                    config.INTERVALO_SEGUNDOS
+                    intervalo
                 )
             )
 
             hardware.aguardar(
-                config.INTERVALO_SEGUNDOS
+                intervalo
             )
 
     finally:
@@ -771,8 +1048,10 @@ def main():
 
     validar_configuracao()
 
+    estado_remoto, alvos_configurados, intervalo = carregar_estado_remoto()
+
     hardware = HardwareNetSonda(
-        quantidade_alvos=len(config.ALVOS)
+        quantidade_alvos=len(alvos_configurados)
     )
 
     interface_wifi = None
@@ -792,7 +1071,7 @@ def main():
     )
     print(
         "Intervalo:",
-        config.INTERVALO_SEGUNDOS,
+        intervalo,
         "segundos",
     )
 
@@ -806,8 +1085,20 @@ def main():
                     hardware,
                 )
 
+                estado_remoto, alvos_configurados, intervalo = (
+                    carregar_estado_remoto()
+                )
+
+                if hardware.quantidade_alvos != len(alvos_configurados):
+                    hardware.reconfigurar_quantidade_alvos(
+                        len(alvos_configurados)
+                    )
+
                 executar_sessao(
-                    hardware
+                    hardware,
+                    estado_remoto,
+                    alvos_configurados,
+                    intervalo,
                 )
 
             except KeyboardInterrupt:

@@ -51,6 +51,7 @@ class TestBanco(unittest.TestCase):
         tabelas_esperadas = [
             "alvos",
             "comandos_bot",
+            "comandos_sondas",
             "incidentes",
             "incidentes_sondas",
             "medicoes",

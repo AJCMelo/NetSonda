@@ -39,6 +39,8 @@ from flask import request
 from servidor.auditoria import registrar_comando
 from servidor.banco import conectar
 from servidor.banco import inicializar_banco
+from servidor.comandos_sondas import enfileirar_comando
+from servidor.comandos_sondas import listar_sondas
 
 
 LIMITE_MAXIMO_DIAS = 3650
@@ -268,13 +270,31 @@ def consultar_status(
 
 def consultar_incidentes(
     limite: int = LIMITE_PADRAO_INCIDENTES,
+    tipo: str | None = None,
     caminho_banco: str | Path | None = None,
 ) -> list[dict[str, Any]]:
     """Retorna os incidentes mais recentes."""
 
+    if tipo is not None:
+        tipo = tipo.strip().lower()
+
+        if tipo not in {"tcp", "dns", "http"}:
+            raise ValueError(
+                "O filtro de tipo deve ser tcp, dns ou http."
+            )
+
+    filtro_tipo = ""
+    parametros: list[Any] = []
+
+    if tipo is not None:
+        filtro_tipo = "WHERE a.tipo = ?"
+        parametros.append(tipo)
+
+    parametros.append(limite)
+
     with closing(conectar(caminho_banco)) as conexao:
         linhas = conexao.execute(
-            """
+            f"""
             SELECT
                 i.id AS incidente_id,
                 i.inicio,
@@ -291,12 +311,13 @@ def consultar_incidentes(
                 ON a.id = i.alvo_id
             INNER JOIN sondas AS s
                 ON s.id = i.sonda_id
+            {filtro_tipo}
             ORDER BY
                 i.inicio DESC,
                 i.id DESC
             LIMIT ?
             """,
-            (limite,),
+            parametros,
         ).fetchall()
 
     return [
@@ -644,12 +665,21 @@ def criar_app(
                 }
             ), 400
 
-        dados = consultar_incidentes(
-            limite=limite,
-            caminho_banco=app.config[
-                "NETSONDA_DB_PATH"
-            ],
-        )
+        try:
+            dados = consultar_incidentes(
+                limite=limite,
+                tipo=request.args.get("tipo"),
+                caminho_banco=app.config[
+                    "NETSONDA_DB_PATH"
+                ],
+            )
+        except ValueError as erro:
+            return jsonify(
+                {
+                    "erro": str(erro),
+                    "codigo": 400,
+                }
+            ), 400
 
         return jsonify(
             {
@@ -691,6 +721,66 @@ def criar_app(
                 "alvos": dados,
             }
         )
+
+    @app.get("/api/sondas")
+    def api_sondas():
+        """Lista as sondas e o estado de comunicação."""
+
+        dados = listar_sondas(
+            caminho_banco=app.config["NETSONDA_DB_PATH"],
+            limite_sem_comunicacao_segundos=(
+                LIMITE_SEM_COMUNICACAO_SEGUNDOS
+            ),
+        )
+
+        return jsonify(
+            {
+                "total": len(dados),
+                "sondas": dados,
+            }
+        )
+
+    @app.post("/api/comandos/sondas")
+    def api_enfileirar_comando_sonda():
+        """Valida e enfileira um comando remoto para uma sonda."""
+
+        erro_chave = validar_chave_api()
+
+        if erro_chave is not None:
+            return erro_chave
+
+        dados = request.get_json(silent=True)
+
+        if not isinstance(dados, dict):
+            return jsonify(
+                {
+                    "erro": "O corpo deve ser um objeto JSON.",
+                    "codigo": 400,
+                }
+            ), 400
+
+        try:
+            comando = enfileirar_comando(
+                tipo=dados.get("tipo", ""),
+                parametros=dados.get("parametros", {}),
+                identificador_sonda=dados.get("sonda"),
+                solicitado_por=dados.get("solicitado_por"),
+                caminho_banco=app.config["NETSONDA_DB_PATH"],
+            )
+        except ValueError as erro:
+            return jsonify(
+                {
+                    "erro": str(erro),
+                    "codigo": 400,
+                }
+            ), 400
+
+        return jsonify(
+            {
+                "mensagem": "Comando aguardando entrega à sonda.",
+                **comando,
+            }
+        ), 202
 
     @app.post("/api/auditoria/comandos")
     def api_registrar_comando():

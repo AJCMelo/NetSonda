@@ -45,6 +45,8 @@ class ApiFalsa:
     def __init__(self):
         self.auditorias = []
         self.limites_consultados = []
+        self.filtros_consultados = []
+        self.comandos_remotos = []
 
     def registrar_auditoria(
         self,
@@ -87,10 +89,11 @@ class ApiFalsa:
             ],
         }
 
-    def consultar_incidentes(self, limite):
+    def consultar_incidentes(self, limite, tipo=None):
         """Retorna um incidente controlado."""
 
         self.limites_consultados.append(limite)
+        self.filtros_consultados.append(tipo)
 
         return {
             "total": 1,
@@ -109,6 +112,49 @@ class ApiFalsa:
                     "motivo": "Conexão recusada.",
                 }
             ],
+        }
+
+    def consultar_disponibilidade(self, dias):
+        return {
+            "dias": dias,
+            "alvos": [
+                {
+                    "alvo": "Servidor web",
+                    "sonda": "LAB1",
+                    "disponibilidade_percentual": 99.5,
+                    "total_medicoes": 100,
+                }
+            ],
+        }
+
+    def consultar_sondas(self):
+        return {
+            "sondas": [
+                {
+                    "identificador": "LAB1",
+                    "descricao": "Sonda de teste",
+                    "estado": "online",
+                    "total_alvos": 1,
+                    "ultima_medicao": "2026-12-11T15:00:00+00:00",
+                }
+            ]
+        }
+
+    def enviar_comando_sonda(
+        self, tipo, parametros, sonda, solicitado_por
+    ):
+        self.comandos_remotos.append(
+            {
+                "tipo": tipo,
+                "parametros": parametros,
+                "sonda": sonda,
+                "solicitado_por": solicitado_por,
+            }
+        )
+        return {
+            "comando_id": 1,
+            "sonda": sonda or "LAB1",
+            "tipo": tipo,
         }
 
 
@@ -327,6 +373,56 @@ class TestBot(unittest.TestCase):
             "entre 1 e 50",
             self.telegram.mensagens[0]["texto"],
         )
+
+    def test_historico_filtra_tipo(self):
+        self.processador.processar_atualizacao(
+            criar_atualizacao(texto="/historico dns 20")
+        )
+
+        self.assertEqual(self.api.limites_consultados, [20])
+        self.assertEqual(self.api.filtros_consultados, ["dns"])
+
+    def test_disponibilidade(self):
+        self.processador.processar_atualizacao(
+            criar_atualizacao(texto="/disponibilidade 7")
+        )
+
+        self.assertIn(
+            "99.50%",
+            self.telegram.mensagens[0]["texto"],
+        )
+
+    def test_lista_sondas(self):
+        self.processador.processar_atualizacao(
+            criar_atualizacao(texto="/sondas")
+        )
+
+        self.assertIn("LAB1", self.telegram.mensagens[0]["texto"])
+
+    def test_intervalo_e_enfileirado(self):
+        self.processador.processar_atualizacao(
+            criar_atualizacao(texto="/intervalo 60 LAB1")
+        )
+
+        self.assertEqual(
+            self.api.comandos_remotos[0]["tipo"],
+            "intervalo",
+        )
+        self.assertEqual(
+            self.api.comandos_remotos[0]["parametros"]["segundos"],
+            60,
+        )
+
+    def test_alvo_add_e_enfileirado(self):
+        self.processador.processar_atualizacao(
+            criar_atualizacao(
+                texto="/alvo add web 10.28.0.10:80 LAB1"
+            )
+        )
+
+        comando = self.api.comandos_remotos[0]
+        self.assertEqual(comando["tipo"], "alvo_add")
+        self.assertEqual(comando["parametros"]["porta"], 80)
 
     def test_mensagem_comum_e_ignorada(self):
         """Texto sem barra não é considerado comando."""

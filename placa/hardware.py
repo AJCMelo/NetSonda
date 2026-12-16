@@ -148,6 +148,8 @@ class HardwareNetSonda:
 
         self.alarme_ativo = False
         self.alarme_silenciado = False
+        self.silenciado_pelo_botao = False
+        self.silenciamento_remoto_ate = None
 
         self.ultimo_estado_botao = self.botao_a.value()
         self.ultimo_instante_buzzer = time.ticks_ms()
@@ -275,10 +277,66 @@ class HardwareNetSonda:
         """Ativa o alarme de uma nova queda."""
 
         self.alarme_ativo = True
-        self.alarme_silenciado = False
+        self.alarme_silenciado = (
+            self.silenciado_pelo_botao
+            or self.silenciamento_remoto_ativo()
+        )
         self.ultimo_instante_buzzer = time.ticks_ms()
 
-        self.ligar_buzzer()
+        if not self.alarme_silenciado:
+            self.ligar_buzzer()
+
+    def silenciamento_remoto_ativo(self):
+        """Informa se o prazo de silêncio remoto ainda está vigente."""
+
+        if self.silenciamento_remoto_ate is None:
+            return False
+
+        restante = time.ticks_diff(
+            self.silenciamento_remoto_ate,
+            time.ticks_ms(),
+        )
+
+        if restante > 0:
+            return True
+
+        self.silenciamento_remoto_ate = None
+        return False
+
+    def silenciar_por(self, minutos):
+        """Silencia o buzzer remotamente pelo período informado."""
+
+        duracao_ms = int(minutos * 60 * 1000)
+        self.silenciamento_remoto_ate = time.ticks_add(
+            time.ticks_ms(),
+            duracao_ms,
+        )
+        self.alarme_silenciado = True
+        self.desligar_buzzer()
+
+        self.mostrar_mensagem(
+            "NetSonda",
+            "Silencio remoto",
+            "{} min".format(minutos),
+        )
+
+    def reconfigurar_quantidade_alvos(self, quantidade):
+        """Ajusta a representação quando alvos remotos mudam."""
+
+        if quantidade < 1 or quantidade > QUANTIDADE_LEDS_MATRIZ:
+            raise ValueError(
+                "A matriz suporta entre 1 e 25 alvos."
+            )
+
+        anteriores = self.estados_anteriores
+        self.quantidade_alvos = quantidade
+
+        self.estados_anteriores = [
+            anteriores[indice]
+            if indice < len(anteriores)
+            else None
+            for indice in range(quantidade)
+        ]
 
     def silenciar_alarme(self):
         """Silencia o alarme por solicitação do botão A."""
@@ -286,6 +344,7 @@ class HardwareNetSonda:
         if not self.alarme_ativo:
             return False
 
+        self.silenciado_pelo_botao = True
         self.alarme_silenciado = True
         self.desligar_buzzer()
 
@@ -304,6 +363,7 @@ class HardwareNetSonda:
 
         self.alarme_ativo = False
         self.alarme_silenciado = False
+        self.silenciado_pelo_botao = False
 
         self.desligar_buzzer()
 
@@ -329,6 +389,14 @@ class HardwareNetSonda:
 
     def atualizar_som_alarme(self):
         """Produz um alarme intermitente enquanto estiver ativo."""
+
+        silencio_remoto = self.silenciamento_remoto_ativo()
+
+        if self.alarme_ativo:
+            self.alarme_silenciado = (
+                self.silenciado_pelo_botao
+                or silencio_remoto
+            )
 
         if (
             not self.alarme_ativo

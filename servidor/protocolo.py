@@ -20,6 +20,8 @@ from pathlib import Path
 from typing import Any
 
 from servidor.alertas import agendar_alerta_evento
+from servidor.comandos_sondas import concluir_comando
+from servidor.comandos_sondas import obter_proximo_comando
 from servidor.incidentes import registrar_resultado
 from servidor.sondas import autenticar_sonda
 from servidor.sondas import cadastrar_ou_atualizar_alvo
@@ -31,6 +33,8 @@ TIPOS_MENSAGEM = {
     "autenticacao",
     "alvo",
     "medicao",
+    "buscar_comando",
+    "resultado_comando",
 }
 
 
@@ -410,6 +414,55 @@ def processar_medicao(
     }
 
 
+def processar_busca_comando(
+    estado: dict[str, Any],
+    caminho_banco: str | Path | None,
+) -> dict[str, Any]:
+    """Entrega o próximo comando da fila à sonda autenticada."""
+
+    sonda_id = exigir_autenticacao(estado)
+    comando = obter_proximo_comando(
+        sonda_id=sonda_id,
+        caminho_banco=caminho_banco,
+    )
+
+    return {
+        "ok": True,
+        "tipo_mensagem": "buscar_comando",
+        "comando": comando,
+    }
+
+
+def processar_resultado_comando(
+    mensagem: dict[str, Any],
+    estado: dict[str, Any],
+    caminho_banco: str | Path | None,
+) -> dict[str, Any]:
+    """Confirma a execução de um comando remoto pela sonda."""
+
+    sonda_id = exigir_autenticacao(estado)
+    comando_id = mensagem.get("comando_id")
+    sucesso = mensagem.get("sucesso")
+    resultado = mensagem.get("resultado", "")
+
+    try:
+        concluir_comando(
+            sonda_id=sonda_id,
+            comando_id=comando_id,
+            sucesso=sucesso,
+            resultado=resultado,
+            caminho_banco=caminho_banco,
+        )
+    except ValueError as erro:
+        raise ErroProtocolo(400, str(erro)) from erro
+
+    return {
+        "ok": True,
+        "tipo_mensagem": "resultado_comando",
+        "comando_id": comando_id,
+    }
+
+
 def processar_mensagem(
     mensagem: dict[str, Any],
     estado: dict[str, Any],
@@ -440,6 +493,19 @@ def processar_mensagem(
             estado,
             caminho_banco,
             enviar_alertas=enviar_alertas,
+        )
+
+    if tipo_mensagem == "buscar_comando":
+        return processar_busca_comando(
+            estado,
+            caminho_banco,
+        )
+
+    if tipo_mensagem == "resultado_comando":
+        return processar_resultado_comando(
+            mensagem,
+            estado,
+            caminho_banco,
         )
 
     raise ErroProtocolo(

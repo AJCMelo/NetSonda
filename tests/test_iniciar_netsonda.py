@@ -130,6 +130,20 @@ class TestInicializadorNetSonda(unittest.TestCase):
             ),
         )
 
+        self.assertEqual(
+            servicos[3].comando,
+            (
+                "python-teste",
+                "-m",
+                "http.server",
+                "8000",
+                "--bind",
+                "0.0.0.0",
+                "--directory",
+                "painel",
+            ),
+        )
+
     def test_valida_estrutura_completa(
         self,
     ):

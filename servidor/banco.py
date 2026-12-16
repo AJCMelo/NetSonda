@@ -144,6 +144,31 @@ CREATE TABLE IF NOT EXISTS comandos_bot (
     instante TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
+CREATE TABLE IF NOT EXISTS comandos_sondas (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    sonda_id INTEGER NOT NULL,
+    tipo TEXT NOT NULL CHECK (
+        tipo IN (
+            'alvo_add',
+            'alvo_del',
+            'intervalo',
+            'testar',
+            'silenciar'
+        )
+    ),
+    parametros_json TEXT NOT NULL DEFAULT '{}',
+    solicitado_por TEXT,
+    criado_em TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    entregue_em TEXT,
+    concluido_em TEXT,
+    sucesso INTEGER CHECK (sucesso IN (0, 1)),
+    resultado TEXT,
+
+    FOREIGN KEY (sonda_id)
+        REFERENCES sondas(id)
+        ON DELETE CASCADE
+);
+
 CREATE INDEX IF NOT EXISTS idx_medicoes_alvo_instante
     ON medicoes (alvo_id, instante);
 
@@ -152,6 +177,9 @@ CREATE INDEX IF NOT EXISTS idx_incidentes_alvo_inicio
 
 CREATE INDEX IF NOT EXISTS idx_incidentes_sondas_inicio
     ON incidentes_sondas (sonda_id, inicio);
+
+CREATE INDEX IF NOT EXISTS idx_comandos_sondas_fila
+    ON comandos_sondas (sonda_id, concluido_em, entregue_em, id);
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_incidente_aberto_por_sonda
     ON incidentes_sondas (sonda_id)

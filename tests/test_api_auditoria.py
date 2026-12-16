@@ -12,10 +12,12 @@ from __future__ import annotations
 
 import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
 
 from servidor.api import criar_app
 from servidor.auditoria import listar_comandos
+from servidor.banco import conectar
 
 
 CHAVE_TESTE = "chave-interna-somente-para-testes"
@@ -218,6 +220,42 @@ class TestApiAuditoria(unittest.TestCase):
         )
 
         self.assertEqual(registros, [])
+
+    def test_enfileira_comando_remoto_com_chave(self):
+        """A rota interna deve preparar um comando para a placa."""
+
+        with closing(conectar(self.caminho_banco)) as conexao:
+            conexao.execute(
+                """
+                INSERT INTO sondas (identificador, token_hash, descricao)
+                VALUES ('BITDOG-TESTE', 'hash', 'Placa de teste')
+                """
+            )
+            conexao.commit()
+
+        resposta = self.cliente.post(
+            "/api/comandos/sondas",
+            headers=self.cabecalhos_autorizados(),
+            json={
+                "sonda": "BITDOG-TESTE",
+                "tipo": "testar",
+                "parametros": {},
+                "solicitado_por": "administrador",
+            },
+        )
+
+        self.assertEqual(resposta.status_code, 202)
+        self.assertEqual(resposta.get_json()["sonda"], "BITDOG-TESTE")
+
+    def test_comando_remoto_exige_chave(self):
+        """Comandos destinados à placa não podem ser públicos."""
+
+        resposta = self.cliente.post(
+            "/api/comandos/sondas",
+            json={"tipo": "testar", "parametros": {}},
+        )
+
+        self.assertEqual(resposta.status_code, 401)
 
     def test_rejeita_rota_sem_chave_configurada(self):
         """A API não deve operar sem chave configurada."""
