@@ -22,6 +22,7 @@ from servidor.banco import conectar
 from servidor.banco import inicializar_banco
 from servidor.incidentes import registrar_resultado
 from servidor.servidor_websocket import ServidorWebSocket
+from servidor.servidor_websocket import consultar_historico_latencias
 from servidor.servidor_websocket import montar_snapshot
 from servidor.servidor_websocket import serializar_snapshot
 
@@ -189,6 +190,73 @@ class TestServidorWebSocket(unittest.TestCase):
             ],
             "online",
         )
+
+        self.assertEqual(
+            snapshot["historico_latencias"][0][
+                "pontos"
+            ][0]["latencia_ms"],
+            12.5,
+        )
+
+    def test_historico_latencias_respeita_limite_e_ordem(
+        self,
+    ):
+        """O gráfico deve receber somente os pontos mais recentes."""
+
+        with closing(
+            conectar(self.caminho_banco)
+        ) as conexao:
+            for indice in range(5):
+                conexao.execute(
+                    """
+                    INSERT INTO medicoes (
+                        sonda_id,
+                        alvo_id,
+                        sucesso,
+                        latencia_ms,
+                        instante,
+                        detalhe
+                    )
+                    VALUES (?, ?, 1, ?, ?, ?)
+                    """,
+                    (
+                        self.sonda_id,
+                        self.alvo_id,
+                        float(indice),
+                        f"2026-12-15T10:00:0{indice}+00:00",
+                        "Medição do gráfico.",
+                    ),
+                )
+            conexao.commit()
+
+        historicos = consultar_historico_latencias(
+            limite_por_alvo=3,
+            caminho_banco=self.caminho_banco,
+        )
+
+        self.assertEqual(
+            [
+                ponto["latencia_ms"]
+                for ponto in historicos[0]["pontos"]
+            ],
+            [2.0, 3.0, 4.0],
+        )
+
+        self.assertEqual(
+            historicos[0]["alvo_id"],
+            self.alvo_id,
+        )
+
+    def test_historico_latencias_rejeita_limite_invalido(
+        self,
+    ):
+        """O limite de pontos precisa ser inteiro e positivo."""
+
+        with self.assertRaises(ValueError):
+            consultar_historico_latencias(
+                limite_por_alvo=0,
+                caminho_banco=self.caminho_banco,
+            )
 
     def test_snapshot_contabiliza_alvo_offline(
         self,

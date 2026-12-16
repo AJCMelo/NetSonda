@@ -217,6 +217,39 @@
             </div>
         </section>
 
+        <section class="secao" aria-labelledby="titulo-latencia">
+            <div class="secao-cabecalho">
+                <div>
+                    <p class="secao-indice">DESEMPENHO</p>
+                    <h2 id="titulo-latencia">
+                        Histórico de latência por alvo
+                    </h2>
+                </div>
+
+                <label class="seletor-grafico">
+                    <span>Alvo exibido</span>
+                    <select id="seletor-alvo-grafico">
+                        <option value="">
+                            Aguardando medições
+                        </option>
+                    </select>
+                </label>
+            </div>
+
+            <div class="painel-grafico">
+                <div id="resumo-grafico" class="resumo-grafico">
+                    Selecione um alvo para visualizar as últimas medições.
+                </div>
+
+                <div id="grafico-latencia" class="grafico-latencia" role="img"
+                    aria-label="Gráfico do histórico de latência">
+                    <div class="estado-vazio">
+                        Aguardando histórico de latência.
+                    </div>
+                </div>
+            </div>
+        </section>
+
         <section class="secao" aria-labelledby="titulo-incidentes">
             <div class="secao-cabecalho">
                 <div>

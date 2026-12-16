@@ -5,6 +5,7 @@ const PORTA_WEBSOCKET = 8765;
 
 let websocket = null;
 let temporizadorReconexao = null;
+let historicosLatenciaAtuais = [];
 
 const elementos = {
     estadoConexao: document.getElementById(
@@ -66,6 +67,15 @@ const elementos = {
     ),
     tabelaIncidentesSondas: document.getElementById(
         "tabela-incidentes-sondas"
+    ),
+    seletorAlvoGrafico: document.getElementById(
+        "seletor-alvo-grafico"
+    ),
+    resumoGrafico: document.getElementById(
+        "resumo-grafico"
+    ),
+    graficoLatencia: document.getElementById(
+        "grafico-latencia"
     )
 };
 
@@ -517,6 +527,171 @@ function renderizarAlvos(alvos) {
         .join("");
 }
 
+function formatarHoraCurta(valor) {
+    const valorNormalizado = normalizarDataIso(valor);
+
+    if (!valorNormalizado) {
+        return "—";
+    }
+
+    const data = new Date(valorNormalizado);
+
+    if (Number.isNaN(data.getTime())) {
+        return "—";
+    }
+
+    return new Intl.DateTimeFormat(
+        "pt-BR",
+        {
+            hour: "2-digit",
+            minute: "2-digit",
+            second: "2-digit"
+        }
+    ).format(data);
+}
+
+function desenharGraficoLatencia(alvoId) {
+    const historico = historicosLatenciaAtuais.find(
+        (item) => String(item.alvo_id) === String(alvoId)
+    );
+
+    if (!historico || historico.pontos.length === 0) {
+        elementos.resumoGrafico.textContent = (
+            "O alvo selecionado ainda não possui medições com latência."
+        );
+        elementos.graficoLatencia.innerHTML = `
+            <div class="estado-vazio">
+                Não há pontos disponíveis para o gráfico.
+            </div>
+        `;
+        return;
+    }
+
+    const pontos = historico.pontos;
+    const larg = 1000;
+    const alt = 330;
+    const margem = { topo: 25, direita: 30, base: 55, esquerda: 75 };
+    const larguraUtil = larg - margem.esquerda - margem.direita;
+    const alturaUtil = alt - margem.topo - margem.base;
+    const maiorLatencia = Math.max(
+        1,
+        ...pontos.map((ponto) => Number(ponto.latencia_ms) || 0)
+    );
+    const teto = maiorLatencia * 1.1;
+
+    const coordenadas = pontos.map((ponto, indice) => {
+        const x = pontos.length === 1
+            ? margem.esquerda + larguraUtil / 2
+            : margem.esquerda
+            + (indice / (pontos.length - 1)) * larguraUtil;
+        const y = margem.topo
+            + alturaUtil
+            - ((Number(ponto.latencia_ms) || 0) / teto) * alturaUtil;
+
+        return { ...ponto, x, y };
+    });
+
+    const linhasGrade = [0, 0.25, 0.5, 0.75, 1]
+        .map((proporcao) => {
+            const y = margem.topo + alturaUtil * proporcao;
+            const valor = teto * (1 - proporcao);
+            return `
+                <line class="grafico-grade"
+                    x1="${margem.esquerda}" y1="${y}"
+                    x2="${larg - margem.direita}" y2="${y}">
+                </line>
+                <text class="grafico-eixo-texto"
+                    x="${margem.esquerda - 12}" y="${y + 4}"
+                    text-anchor="end">
+                    ${Math.round(valor)} ms
+                </text>
+            `;
+        })
+        .join("");
+
+    const linha = coordenadas
+        .map((ponto) => `${ponto.x},${ponto.y}`)
+        .join(" ");
+
+    const circulos = coordenadas
+        .map((ponto) => `
+            <circle
+                class="${ponto.sucesso
+                ? "grafico-ponto-ok"
+                : "grafico-ponto-falha"}"
+                cx="${ponto.x}"
+                cy="${ponto.y}"
+                r="5"
+            >
+                <title>${escaparHtml(
+                    formatarDataHora(ponto.instante)
+                )} — ${escaparHtml(
+                    formatarLatencia(ponto.latencia_ms)
+                )} — ${ponto.sucesso ? "OK" : "Falha"}</title>
+            </circle>
+        `)
+        .join("");
+
+    const falhas = pontos.filter((ponto) => !ponto.sucesso).length;
+    elementos.resumoGrafico.textContent = (
+        `${historico.sonda} — ${historico.alvo}: `
+        + `${pontos.length} medições, ${falhas} falha(s), `
+        + `máxima de ${formatarLatencia(maiorLatencia)}.`
+    );
+
+    elementos.graficoLatencia.innerHTML = `
+        <svg viewBox="0 0 ${larg} ${alt}"
+            aria-labelledby="titulo-svg-latencia">
+            <title id="titulo-svg-latencia">
+                Histórico de latência de ${escaparHtml(historico.alvo)}
+            </title>
+            ${linhasGrade}
+            <polyline class="grafico-linha" points="${linha}"></polyline>
+            ${circulos}
+            <text class="grafico-eixo-texto"
+                x="${margem.esquerda}" y="${alt - 18}"
+                text-anchor="start">
+                ${escaparHtml(formatarHoraCurta(pontos[0].instante))}
+            </text>
+            <text class="grafico-eixo-texto"
+                x="${larg - margem.direita}" y="${alt - 18}"
+                text-anchor="end">
+                ${escaparHtml(
+        formatarHoraCurta(pontos[pontos.length - 1].instante)
+    )}
+            </text>
+        </svg>
+    `;
+}
+
+function renderizarHistoricoLatencias(historicos) {
+    const selecaoAnterior = elementos.seletorAlvoGrafico.value;
+    historicosLatenciaAtuais = historicos;
+
+    elementos.seletorAlvoGrafico.innerHTML = historicos.length === 0
+        ? '<option value="">Sem alvos disponíveis</option>'
+        : historicos
+            .map((historico) => `
+                <option value="${historico.alvo_id}">
+                    ${escaparHtml(historico.sonda)} —
+                    ${escaparHtml(historico.alvo)}
+                </option>
+            `)
+            .join("");
+
+    const selecaoAindaExiste = historicos.some(
+        (historico) => String(historico.alvo_id) === selecaoAnterior
+    );
+
+    if (selecaoAindaExiste) {
+        elementos.seletorAlvoGrafico.value = selecaoAnterior;
+    }
+
+    desenharGraficoLatencia(
+        elementos.seletorAlvoGrafico.value
+    );
+}
+
 function renderizarIncidentes(incidentes) {
     elementos.quantidadeIncidentes.textContent = pluralizar(
         incidentes.length,
@@ -706,6 +881,9 @@ function processarSnapshot(snapshot) {
     const incidentesSondas = (
         snapshot.incidentes_sondas || []
     );
+    const historicoLatencias = (
+        snapshot.historico_latencias || []
+    );
 
     atualizarResumo(resumo);
     renderizarSondas(sondas);
@@ -713,6 +891,9 @@ function processarSnapshot(snapshot) {
     renderizarIncidentes(incidentes);
     renderizarIncidentesSondas(
         incidentesSondas
+    );
+    renderizarHistoricoLatencias(
+        historicoLatencias
     );
 
     elementos.ultimaAtualizacao.textContent = (
@@ -841,5 +1022,14 @@ function conectarWebSocket() {
 
 window.addEventListener(
     "DOMContentLoaded",
-    conectarWebSocket
+    () => {
+        elementos.seletorAlvoGrafico.addEventListener(
+            "change",
+            () => desenharGraficoLatencia(
+                elementos.seletorAlvoGrafico.value
+            )
+        );
+
+        conectarWebSocket();
+    }
 );

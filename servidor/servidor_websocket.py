@@ -42,6 +42,7 @@ PORTA_PADRAO = 8765
 INTERVALO_PADRAO_SEGUNDOS = 5.0
 LIMITE_INCIDENTES_PADRAO = 20
 LIMITE_INCIDENTES_SONDAS_PADRAO = 20
+LIMITE_MEDICOES_GRAFICO_PADRAO = 30
 
 logger = logging.getLogger("netsonda.websocket")
 
@@ -162,6 +163,82 @@ def consultar_incidentes_sondas(
         }
         for linha in linhas
     ]
+
+
+def consultar_historico_latencias(
+    limite_por_alvo: int = LIMITE_MEDICOES_GRAFICO_PADRAO,
+    caminho_banco: str | Path | None = None,
+) -> list[dict[str, Any]]:
+    """Retorna as medições recentes agrupadas por alvo ativo."""
+
+    validar_inteiro_positivo(
+        limite_por_alvo,
+        "limite_por_alvo",
+    )
+
+    historicos: list[dict[str, Any]] = []
+
+    with closing(
+        conectar(caminho_banco)
+    ) as conexao:
+        alvos = conexao.execute(
+            """
+            SELECT
+                a.id AS alvo_id,
+                a.nome AS alvo,
+                s.identificador AS sonda
+            FROM alvos AS a
+            INNER JOIN sondas AS s
+                ON s.id = a.sonda_id
+            WHERE
+                a.ativo = 1
+                AND s.ativa = 1
+            ORDER BY
+                s.identificador,
+                a.nome,
+                a.id
+            """
+        ).fetchall()
+
+        for alvo in alvos:
+            linhas = conexao.execute(
+                """
+                SELECT
+                    instante,
+                    latencia_ms,
+                    sucesso
+                FROM medicoes
+                WHERE
+                    alvo_id = ?
+                    AND latencia_ms IS NOT NULL
+                ORDER BY id DESC
+                LIMIT ?
+                """,
+                (
+                    alvo["alvo_id"],
+                    limite_por_alvo,
+                ),
+            ).fetchall()
+
+            pontos = [
+                {
+                    "instante": linha["instante"],
+                    "latencia_ms": linha["latencia_ms"],
+                    "sucesso": bool(linha["sucesso"]),
+                }
+                for linha in reversed(linhas)
+            ]
+
+            historicos.append(
+                {
+                    "alvo_id": alvo["alvo_id"],
+                    "sonda": alvo["sonda"],
+                    "alvo": alvo["alvo"],
+                    "pontos": pontos,
+                }
+            )
+
+    return historicos
 
 
 def resumir_estados_alvos(
@@ -296,6 +373,9 @@ def montar_snapshot(
     limite_incidentes_sondas: int = (
         LIMITE_INCIDENTES_SONDAS_PADRAO
     ),
+    limite_medicoes_grafico: int = (
+        LIMITE_MEDICOES_GRAFICO_PADRAO
+    ),
 ) -> dict[str, Any]:
     """Monta a fotografia atual do NetSonda.
 
@@ -314,6 +394,11 @@ def montar_snapshot(
         "limite_incidentes_sondas",
     )
 
+    validar_inteiro_positivo(
+        limite_medicoes_grafico,
+        "limite_medicoes_grafico",
+    )
+
     alvos = consultar_status(
         caminho_banco=caminho_banco
     )
@@ -328,6 +413,11 @@ def montar_snapshot(
             limite=limite_incidentes_sondas,
             caminho_banco=caminho_banco,
         )
+    )
+
+    historico_latencias = consultar_historico_latencias(
+        limite_por_alvo=limite_medicoes_grafico,
+        caminho_banco=caminho_banco,
     )
 
     resumo = resumir_estados_alvos(
@@ -361,6 +451,7 @@ def montar_snapshot(
         "alvos": alvos,
         "incidentes": incidentes,
         "incidentes_sondas": incidentes_sondas,
+        "historico_latencias": historico_latencias,
     }
 
 
@@ -392,6 +483,9 @@ class ServidorWebSocket:
         ),
         limite_incidentes_sondas: int = (
             LIMITE_INCIDENTES_SONDAS_PADRAO
+        ),
+        limite_medicoes_grafico: int = (
+            LIMITE_MEDICOES_GRAFICO_PADRAO
         ),
     ) -> None:
         """Configura o servidor sem iniciá-lo."""
@@ -438,6 +532,13 @@ class ServidorWebSocket:
             )
         )
 
+        self.limite_medicoes_grafico = (
+            validar_inteiro_positivo(
+                limite_medicoes_grafico,
+                "limite_medicoes_grafico",
+            )
+        )
+
     def criar_snapshot(self) -> dict[str, Any]:
         """Monta o snapshot usando a configuração do servidor."""
 
@@ -446,6 +547,9 @@ class ServidorWebSocket:
             limite_incidentes=self.limite_incidentes,
             limite_incidentes_sondas=(
                 self.limite_incidentes_sondas
+            ),
+            limite_medicoes_grafico=(
+                self.limite_medicoes_grafico
             ),
         )
 

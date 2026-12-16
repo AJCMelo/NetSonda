@@ -444,6 +444,80 @@ tbody tr:hover {
     text-align: center;
 }
 
+.seletor-grafico {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    color: var(--cor-texto-secundario);
+    font-size: 0.78rem;
+    font-weight: 700;
+}
+
+.seletor-grafico select {
+    min-width: 260px;
+    padding: 8px 34px 8px 10px;
+    border: 1px solid var(--cor-borda);
+    border-radius: 8px;
+    background: var(--cor-superficie);
+    color: var(--cor-texto);
+}
+
+.painel-grafico {
+    padding: 18px;
+    border: 1px solid var(--cor-borda);
+    border-radius: var(--raio);
+    background: var(--cor-superficie);
+    box-shadow: var(--sombra);
+}
+
+.resumo-grafico {
+    margin-bottom: 14px;
+    color: var(--cor-texto-secundario);
+    font-size: 0.82rem;
+}
+
+.grafico-latencia {
+    min-height: 330px;
+    overflow-x: auto;
+}
+
+.grafico-latencia svg {
+    width: 100%;
+    min-width: 680px;
+    height: auto;
+    display: block;
+}
+
+.grafico-grade {
+    stroke: #dbe4ef;
+    stroke-width: 1;
+}
+
+.grafico-eixo-texto {
+    fill: #64748b;
+    font-size: 12px;
+}
+
+.grafico-linha {
+    fill: none;
+    stroke: #0891b2;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    stroke-width: 3;
+}
+
+.grafico-ponto-ok {
+    fill: #16a34a;
+    stroke: #ffffff;
+    stroke-width: 2;
+}
+
+.grafico-ponto-falha {
+    fill: #dc2626;
+    stroke: #ffffff;
+    stroke-width: 2;
+}
+
 .rodape {
     padding: 24px 20px;
     border-top: 1px solid var(--cor-borda);
@@ -496,6 +570,17 @@ tbody tr:hover {
         align-items: flex-start;
         flex-direction: column;
         gap: 8px;
+    }
+
+    .seletor-grafico {
+        width: 100%;
+        align-items: stretch;
+        flex-direction: column;
+    }
+
+    .seletor-grafico select {
+        width: 100%;
+        min-width: 0;
     }
 }
 
