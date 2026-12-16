@@ -741,7 +741,8 @@ def executar_ciclo(
     )
 
     resumo_hardware = hardware.atualizar_resultados(
-        resultados
+        resultados,
+        alvos,
     )
 
     print(

@@ -11,6 +11,7 @@ Responsabilidades deste módulo:
 Este arquivo participa da execução normal do NetSonda.
 """
 
+from machine import ADC
 from machine import I2C
 from machine import Pin
 from machine import PWM
@@ -40,6 +41,13 @@ GPIO_BUZZER = 21
 
 GPIO_OLED_SDA = 14
 GPIO_OLED_SCL = 15
+
+GPIO_JOYSTICK_X = 26
+GPIO_JOYSTICK_Y = 27
+GPIO_BOTAO_JOYSTICK = 22
+
+LIMITE_JOYSTICK_ESQUERDA = 18000
+LIMITE_JOYSTICK_DIREITA = 47000
 
 QUANTIDADE_LEDS_MATRIZ = 25
 
@@ -124,6 +132,22 @@ class HardwareNetSonda:
             Pin.PULL_UP,
         )
 
+        self.joystick_x = None
+        self.joystick_y = None
+
+        try:
+            self.joystick_x = ADC(
+                Pin(GPIO_JOYSTICK_X)
+            )
+            self.joystick_y = ADC(
+                Pin(GPIO_JOYSTICK_Y)
+            )
+        except Exception as erro:
+            print(
+                "Aviso: não foi possível iniciar o joystick:",
+                erro,
+            )
+
         self.matriz = neopixel.NeoPixel(
             Pin(
                 GPIO_MATRIZ,
@@ -154,6 +178,11 @@ class HardwareNetSonda:
         self.ultimo_estado_botao = self.botao_a.value()
         self.ultimo_instante_buzzer = time.ticks_ms()
         self.buzzer_ligado = False
+
+        self.indice_alvo_selecionado = 0
+        self.joystick_liberado = True
+        self.resultados_atuais = []
+        self.alvos_atuais = []
 
         self._inicializar_oled()
         self.desligar_saidas()
@@ -338,6 +367,11 @@ class HardwareNetSonda:
             for indice in range(quantidade)
         ]
 
+        if self.indice_alvo_selecionado >= quantidade:
+            self.indice_alvo_selecionado = quantidade - 1
+
+        self.mostrar_alvo_selecionado()
+
     def silenciar_alarme(self):
         """Silencia o alarme por solicitação do botão A."""
 
@@ -502,6 +536,120 @@ class HardwareNetSonda:
             "ao servidor...",
         )
 
+    def _nome_alvo(self, indice):
+        """Obtém o nome do alvo exibido no OLED."""
+
+        if indice < len(self.alvos_atuais):
+            alvo = self.alvos_atuais[indice]
+
+            if isinstance(alvo, dict):
+                return str(
+                    alvo.get("nome", "Alvo {}".format(indice + 1))
+                )
+
+        if indice < len(self.resultados_atuais):
+            resultado = self.resultados_atuais[indice]
+
+            if isinstance(resultado, dict):
+                nome = resultado.get("nome") or resultado.get("alvo")
+
+                if nome:
+                    return str(nome)
+
+        return "Alvo {}".format(indice + 1)
+
+    def mostrar_alvo_selecionado(self):
+        """Mostra nome, estado e latência do alvo selecionado."""
+
+        if not self.resultados_atuais:
+            return False
+
+        quantidade = min(
+            len(self.resultados_atuais),
+            self.quantidade_alvos,
+        )
+
+        if quantidade < 1:
+            return False
+
+        self.indice_alvo_selecionado %= quantidade
+        indice = self.indice_alvo_selecionado
+        resultado = self.resultados_atuais[indice]
+        nome = self._nome_alvo(indice)
+
+        if resultado.get("sucesso"):
+            estado = "ONLINE"
+        else:
+            estado = "FALHA"
+
+        latencia = resultado.get("latencia_ms")
+
+        if latencia is None:
+            latencia_texto = "Latencia: --"
+        else:
+            try:
+                latencia_texto = "Lat: {:.0f} ms".format(float(latencia))
+            except (TypeError, ValueError):
+                latencia_texto = "Latencia: --"
+
+        self.mostrar_mensagem(
+            "Alvo {}/{}".format(indice + 1, quantidade),
+            nome,
+            "Estado: {}".format(estado),
+            latencia_texto,
+        )
+
+        return True
+
+    def selecionar_alvo(self, deslocamento):
+        """Avança ou retorna um alvo e atualiza o OLED."""
+
+        quantidade = min(
+            len(self.resultados_atuais),
+            self.quantidade_alvos,
+        )
+
+        if quantidade < 1:
+            return False
+
+        self.indice_alvo_selecionado = (
+            self.indice_alvo_selecionado + int(deslocamento)
+        ) % quantidade
+
+        self.mostrar_alvo_selecionado()
+        return True
+
+    def processar_joystick(self):
+        """Lê o eixo horizontal e troca o alvo uma vez por movimento."""
+
+        if self.joystick_x is None:
+            return False
+
+        try:
+            valor = self.joystick_x.read_u16()
+        except Exception as erro:
+            print("Falha ao ler o joystick:", erro)
+            return False
+
+        fora_do_centro = (
+            valor <= LIMITE_JOYSTICK_ESQUERDA
+            or valor >= LIMITE_JOYSTICK_DIREITA
+        )
+
+        if not fora_do_centro:
+            self.joystick_liberado = True
+            return False
+
+        if not self.joystick_liberado:
+            return False
+
+        self.joystick_liberado = False
+
+        if valor <= LIMITE_JOYSTICK_ESQUERDA:
+            return self.selecionar_alvo(-1)
+
+        return self.selecionar_alvo(1)
+
     def detectar_novas_falhas(
         self,
         resultados,
@@ -533,8 +681,14 @@ class HardwareNetSonda:
     def atualizar_resultados(
         self,
         resultados,
+        alvos=None,
     ):
         """Atualiza matriz, LED RGB, OLED e buzzer."""
+
+        self.resultados_atuais = list(resultados)
+
+        if alvos is not None:
+            self.alvos_atuais = list(alvos)
 
         quantidade_ok = 0
         quantidade_falha = 0
@@ -578,19 +732,7 @@ class HardwareNetSonda:
         if quantidade_falha == 0:
             self.encerrar_alarme()
 
-        estado_alarme = ""
-
-        if self.alarme_silenciado:
-            estado_alarme = "Alarme silenc."
-        elif self.alarme_ativo:
-            estado_alarme = "ALARME ATIVO"
-
-        self.mostrar_mensagem(
-            "NetSonda",
-            "OK: {}".format(quantidade_ok),
-            "Falhas: {}".format(quantidade_falha),
-            estado_alarme,
-        )
+        self.mostrar_alvo_selecionado()
 
         return {
             "quantidade_ok": quantidade_ok,
@@ -614,6 +756,7 @@ class HardwareNetSonda:
             inicio,
         ) < duracao_ms:
             self.processar_botao()
+            self.processar_joystick()
             self.atualizar_som_alarme()
 
             time.sleep_ms(50)

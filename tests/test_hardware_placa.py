@@ -20,6 +20,7 @@ class TestHardwarePlaca(unittest.TestCase):
         """Carrega o módulo com substitutos mínimos do MicroPython."""
 
         machine = types.ModuleType("machine")
+        machine.ADC = object
         machine.I2C = object
         machine.Pin = object
         machine.PWM = object
@@ -86,6 +87,43 @@ class TestHardwarePlaca(unittest.TestCase):
 
         return hardware
 
+    def criar_hardware_oled(self):
+        """Cria o estado lógico necessário para testar o joystick."""
+
+        hardware = object.__new__(
+            self.modulo.HardwareNetSonda
+        )
+
+        hardware.quantidade_alvos = 3
+        hardware.indice_alvo_selecionado = 0
+        hardware.joystick_liberado = True
+        hardware.alvos_atuais = [
+            {"nome": "Servidor TCP"},
+            {"nome": "API REST"},
+            {"nome": "DNS externo"},
+        ]
+        hardware.resultados_atuais = [
+            {"sucesso": True, "latencia_ms": 12},
+            {"sucesso": True, "latencia_ms": 23.4},
+            {"sucesso": False, "latencia_ms": 5001},
+        ]
+        hardware.linhas_oled = None
+        hardware.mostrar_mensagem = lambda *linhas: setattr(
+            hardware,
+            "linhas_oled",
+            linhas,
+        )
+
+        class JoystickFalso:
+            def __init__(self):
+                self.valor = 32768
+
+            def read_u16(self):
+                return self.valor
+
+        hardware.joystick_x = JoystickFalso()
+        return hardware
+
     def test_botao_mantem_alarme_silenciado(self):
         """O botão A deve silenciar enquanto a falha permanecer ativa."""
 
@@ -136,6 +174,55 @@ class TestHardwarePlaca(unittest.TestCase):
         self.assertFalse(
             hardware.buzzer_ligado
         )
+
+    def test_oled_mostra_nome_estado_e_latencia(self):
+        """O OLED deve apresentar os dados do alvo selecionado."""
+
+        hardware = self.criar_hardware_oled()
+
+        self.assertTrue(
+            hardware.mostrar_alvo_selecionado()
+        )
+
+        self.assertEqual(
+            hardware.linhas_oled,
+            (
+                "Alvo 1/3",
+                "Servidor TCP",
+                "Estado: ONLINE",
+                "Lat: 12 ms",
+            ),
+        )
+
+    def test_joystick_avanca_apenas_uma_vez_por_movimento(self):
+        """Manter o eixo inclinado não deve saltar vários alvos."""
+
+        hardware = self.criar_hardware_oled()
+        hardware.joystick_x.valor = 60000
+
+        self.assertTrue(hardware.processar_joystick())
+        self.assertEqual(hardware.indice_alvo_selecionado, 1)
+
+        self.assertFalse(hardware.processar_joystick())
+        self.assertEqual(hardware.indice_alvo_selecionado, 1)
+
+        hardware.joystick_x.valor = 32768
+        self.assertFalse(hardware.processar_joystick())
+
+        hardware.joystick_x.valor = 60000
+        self.assertTrue(hardware.processar_joystick())
+        self.assertEqual(hardware.indice_alvo_selecionado, 2)
+
+    def test_joystick_percorre_alvos_em_ciclo(self):
+        """A navegação deve voltar ao começo ou ao fim da lista."""
+
+        hardware = self.criar_hardware_oled()
+
+        hardware.selecionar_alvo(-1)
+        self.assertEqual(hardware.indice_alvo_selecionado, 2)
+
+        hardware.selecionar_alvo(1)
+        self.assertEqual(hardware.indice_alvo_selecionado, 0)
 
 
 if __name__ == "__main__":
