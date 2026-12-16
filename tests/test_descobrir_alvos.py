@@ -3,19 +3,15 @@
 from __future__ import annotations
 
 import ipaddress
-import tempfile
 import unittest
-from contextlib import closing
-from pathlib import Path
+from unittest.mock import Mock
 from unittest.mock import patch
 
+from scripts.descobrir_alvos import consultar_alvos_cadastrados
 from scripts.descobrir_alvos import sugerir_novos_alvos
 from scripts.descobrir_alvos import validar_portas
 from scripts.descobrir_alvos import validar_rede
 from scripts.descobrir_alvos import varrer_rede
-from scripts.descobrir_alvos import listar_alvos_cadastrados
-from servidor.banco import conectar
-from servidor.banco import inicializar_banco
 
 
 class TestDescobrirAlvos(unittest.TestCase):
@@ -93,45 +89,41 @@ class TestDescobrirAlvos(unittest.TestCase):
         )
         self.assertEqual(testar_porta.call_count, 4)
 
-    def test_consulta_alvos_ativos_do_banco(self):
-        """A comparação deve considerar alvos TCP e HTTP ativos."""
+    @patch("scripts.descobrir_alvos.requests.get")
+    def test_consulta_alvos_ativos_pela_api(self, requisicao_get):
+        """Scripts devem consultar a API REST, nunca o SQLite diretamente."""
 
-        with tempfile.TemporaryDirectory() as temporario:
-            banco = Path(temporario) / "descoberta.db"
-            inicializar_banco(banco)
+        resposta = Mock()
+        resposta.json.return_value = {
+            "total": 2,
+            "alvos": [
+                {
+                    "host": "192.168.0.168",
+                    "porta": 8000,
+                    "tipo": "tcp",
+                },
+                {
+                    "host": "example.com",
+                    "porta": None,
+                    "tipo": "dns",
+                },
+            ],
+        }
+        requisicao_get.return_value = resposta
 
-            with closing(conectar(banco)) as conexao:
-                cursor = conexao.execute(
-                    """
-                    INSERT INTO sondas (identificador, token_hash)
-                    VALUES (?, ?)
-                    """,
-                    ("LAB-DESCOBERTA", "hash"),
-                )
-                sonda_id = cursor.lastrowid
-                conexao.execute(
-                    """
-                    INSERT INTO alvos (
-                        sonda_id, nome, tipo, host, porta, ativo
-                    )
-                    VALUES (?, ?, ?, ?, ?, 1)
-                    """,
-                    (
-                        sonda_id,
-                        "Painel",
-                        "tcp",
-                        "192.168.0.168",
-                        8000,
-                    ),
-                )
-                conexao.commit()
-
-            cadastrados = listar_alvos_cadastrados(banco)
+        cadastrados = consultar_alvos_cadastrados(
+            "http://127.0.0.1:5000/"
+        )
 
         self.assertEqual(
             cadastrados,
             {("192.168.0.168", 8000)},
         )
+        requisicao_get.assert_called_once_with(
+            "http://127.0.0.1:5000/api/status",
+            timeout=10,
+        )
+        resposta.raise_for_status.assert_called_once_with()
 
     def test_sugere_apenas_servicos_nao_cadastrados(self):
         """O script não deve sugerir um host e porta já monitorados."""

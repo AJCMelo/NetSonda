@@ -1,7 +1,7 @@
 """Descoberta de serviços TCP em uma rede local para o NetSonda.
 
 O script testa uma faixa IPv4 privada, identifica portas TCP acessíveis,
-compara os resultados com os alvos ativos no SQLite e sugere somente
+compara os resultados com os alvos retornados pela API REST e sugere somente
 serviços ainda não cadastrados.
 
 Ele não altera o banco nem envia comandos à placa automaticamente.
@@ -15,12 +15,9 @@ import socket
 import time
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import as_completed
-from contextlib import closing
-from pathlib import Path
 from typing import Any
 
-from servidor.banco import conectar
-from servidor.banco import inicializar_banco
+import requests
 
 
 PORTAS_PADRAO = (
@@ -36,6 +33,8 @@ PORTAS_PADRAO = (
 LIMITE_ENDERECOS = 1024
 TIMEOUT_PADRAO = 0.4
 TRABALHADORES_PADRAO = 64
+API_URL_PADRAO = "http://127.0.0.1:5000"
+TIMEOUT_API_PADRAO = 10
 
 SERVICOS_CONHECIDOS = {
     22: "ssh",
@@ -189,28 +188,49 @@ def varrer_rede(
     return encontrados
 
 
-def listar_alvos_cadastrados(
-    caminho_banco: str | Path | None = None,
+def consultar_alvos_cadastrados(
+    api_url: str,
+    timeout: float = TIMEOUT_API_PADRAO,
 ) -> set[tuple[str, int]]:
-    """Retorna os pares host/porta de alvos TCP e HTTP ativos."""
+    """Obtém pela API REST os pares host/porta já monitorados."""
 
-    inicializar_banco(caminho_banco)
+    if not isinstance(api_url, str) or not api_url.strip():
+        raise ValueError("O endereço da API não pode estar vazio.")
 
-    with closing(conectar(caminho_banco)) as conexao:
-        linhas = conexao.execute(
-            """
-            SELECT host, porta
-            FROM alvos
-            WHERE ativo = 1
-              AND porta IS NOT NULL
-              AND tipo IN ('tcp', 'http')
-            """
-        ).fetchall()
+    resposta = requests.get(
+        f"{api_url.rstrip('/')}/api/status",
+        timeout=timeout,
+    )
+    resposta.raise_for_status()
+    dados = resposta.json()
 
-    return {
-        (str(linha["host"]).lower(), int(linha["porta"]))
-        for linha in linhas
-    }
+    if not isinstance(dados, dict):
+        raise ValueError("A API retornou um JSON inválido.")
+
+    alvos = dados.get("alvos")
+
+    if not isinstance(alvos, list):
+        raise ValueError(
+            "A resposta da API não contém a lista de alvos."
+        )
+
+    cadastrados = set()
+
+    for alvo in alvos:
+        if not isinstance(alvo, dict):
+            raise ValueError(
+                "A API retornou um alvo em formato inválido."
+            )
+
+        host = alvo.get("host")
+        porta = alvo.get("porta")
+
+        if host and porta is not None:
+            cadastrados.add(
+                (str(host).lower(), int(porta))
+            )
+
+    return cadastrados
 
 
 def criar_nome_sugerido(
@@ -267,7 +287,7 @@ def descobrir(
     rede_texto: str,
     portas_texto: str,
     sonda: str,
-    caminho_banco: str | Path | None = None,
+    api_url: str = API_URL_PADRAO,
     timeout: float = TIMEOUT_PADRAO,
     trabalhadores: int = TRABALHADORES_PADRAO,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
@@ -281,8 +301,8 @@ def descobrir(
         timeout=timeout,
         trabalhadores=trabalhadores,
     )
-    cadastrados = listar_alvos_cadastrados(
-        caminho_banco
+    cadastrados = consultar_alvos_cadastrados(
+        api_url
     )
     sugestoes = sugerir_novos_alvos(
         encontrados,
@@ -317,9 +337,9 @@ def criar_parser() -> argparse.ArgumentParser:
         help="Identificador usado nos comandos sugeridos.",
     )
     parser.add_argument(
-        "--banco",
-        default=None,
-        help="Caminho alternativo do SQLite do NetSonda.",
+        "--api-url",
+        default=API_URL_PADRAO,
+        help="Endereço da API REST usada para consultar alvos existentes.",
     )
     parser.add_argument(
         "--timeout",
@@ -347,7 +367,7 @@ def main() -> int:
             rede_texto=argumentos.rede,
             portas_texto=argumentos.portas,
             sonda=argumentos.sonda,
-            caminho_banco=argumentos.banco,
+            api_url=argumentos.api_url,
             timeout=argumentos.timeout,
             trabalhadores=argumentos.trabalhadores,
         )
