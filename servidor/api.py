@@ -8,6 +8,9 @@ Rotas implementadas:
 GET /api/status
     Retorna o estado mais recente de cada alvo ativo.
 
+GET ou POST /soap/status
+    Retorna o mesmo estado em um envelope SOAP 1.2 com XML.
+
 GET /api/incidentes
     Retorna o histórico de quedas.
 
@@ -31,8 +34,10 @@ from datetime import timedelta
 from datetime import timezone
 from pathlib import Path
 from typing import Any
+from xml.etree import ElementTree
 
 from flask import Flask
+from flask import Response
 from flask import jsonify
 from flask import request
 
@@ -49,6 +54,14 @@ LIMITE_MAXIMO_INCIDENTES = 1000
 # Como a placa mede aproximadamente a cada 30 segundos, três ciclos
 # ausentes indicam que a sonda deixou de atualizar o servidor.
 LIMITE_SEM_COMUNICACAO_SEGUNDOS = 90
+
+NAMESPACE_SOAP = "http://www.w3.org/2003/05/soap-envelope"
+NAMESPACE_NETSONDA = "https://netsonda.local/soap"
+NAMESPACE_XSI = "http://www.w3.org/2001/XMLSchema-instance"
+
+ElementTree.register_namespace("soap", NAMESPACE_SOAP)
+ElementTree.register_namespace("ns", NAMESPACE_NETSONDA)
+ElementTree.register_namespace("xsi", NAMESPACE_XSI)
 
 
 def agora_utc() -> datetime:
@@ -266,6 +279,67 @@ def consultar_status(
         )
 
     return resultado
+
+
+def gerar_status_soap(
+    alvos: list[dict[str, Any]],
+) -> bytes:
+    """Serializa o status dos alvos em um envelope SOAP 1.2.
+
+    Os campos usam os mesmos nomes e valores entregues pela rota REST.
+    Valores ausentes são representados por ``xsi:nil=\"true\"`` e valores
+    booleanos são escritos como ``true`` ou ``false``.
+    """
+
+    envelope = ElementTree.Element(
+        f"{{{NAMESPACE_SOAP}}}Envelope"
+    )
+    corpo = ElementTree.SubElement(
+        envelope,
+        f"{{{NAMESPACE_SOAP}}}Body",
+    )
+    resposta = ElementTree.SubElement(
+        corpo,
+        f"{{{NAMESPACE_NETSONDA}}}StatusResponse",
+    )
+    total = ElementTree.SubElement(
+        resposta,
+        f"{{{NAMESPACE_NETSONDA}}}total",
+    )
+    total.text = str(len(alvos))
+
+    elemento_alvos = ElementTree.SubElement(
+        resposta,
+        f"{{{NAMESPACE_NETSONDA}}}alvos",
+    )
+
+    for alvo in alvos:
+        elemento_alvo = ElementTree.SubElement(
+            elemento_alvos,
+            f"{{{NAMESPACE_NETSONDA}}}alvo",
+        )
+
+        for nome, valor in alvo.items():
+            campo = ElementTree.SubElement(
+                elemento_alvo,
+                f"{{{NAMESPACE_NETSONDA}}}{nome}",
+            )
+
+            if valor is None:
+                campo.set(
+                    f"{{{NAMESPACE_XSI}}}nil",
+                    "true",
+                )
+            elif isinstance(valor, bool):
+                campo.text = "true" if valor else "false"
+            else:
+                campo.text = str(valor)
+
+    return ElementTree.tostring(
+        envelope,
+        encoding="utf-8",
+        xml_declaration=True,
+    )
 
 
 def consultar_incidentes(
@@ -644,6 +718,23 @@ def criar_app(
                 "total": len(dados),
                 "alvos": dados,
             }
+        )
+
+    @app.route(
+        "/soap/status",
+        methods=["GET", "POST"],
+    )
+    def soap_status():
+        """Entrega em SOAP/XML o mesmo conteúdo de ``/api/status``."""
+
+        dados = consultar_status(
+            app.config["NETSONDA_DB_PATH"]
+        )
+
+        return Response(
+            gerar_status_soap(dados),
+            status=200,
+            content_type="application/soap+xml; charset=utf-8",
         )
 
     @app.get("/api/incidentes")
