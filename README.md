@@ -150,25 +150,25 @@ A placa utiliza seus componentes físicos para representar o estado do monitoram
 
 Cada alvo ativo permanece representado na matriz durante todo o monitoramento. Uma falha não reduz a quantidade de alvos: ela altera somente a cor da posição correspondente. Para evitar ambiguidade, a documentação utiliza abaixo uma evidência de operação normal, na qual a quantidade mostrada no OLED coincide com as posições ativas na matriz.
 
-### Sequência observada na placa
+### Estados registrados na placa
 
-As etapas de inicialização e operação foram registradas diretamente na BitDogLab, sem depender do Thonny para manter o firmware em execução.
+Os estados de operação e inicialização foram registrados diretamente na BitDogLab, sem depender do Thonny para manter o firmware em execução.
 
-![BitDogLab conectando ao Wi-Fi](docs/evidencias_novas/placa_01_conectando_wifi.webp)
+![BitDogLab monitorando um alvo específico](docs/evidencias_novas/placa_04_operacao_normal.webp)
 
-*A placa inicia o firmware e estabelece a conexão com a rede sem fio.*
+*Em operação normal, o OLED identifica o alvo 1 de 5, informa seu estado e apresenta a latência medida. As cinco posições verdes correspondem aos cinco serviços monitorados.*
 
-![BitDogLab conectando ao servidor](docs/evidencias_novas/placa_02_conectando_servidor.webp)
+![BitDogLab conectando ao Wi-Fi](docs/evidencias_novas/placa_02_conectando_servidor.webp)
+
+*Durante a inicialização, a placa estabelece a conexão com a rede sem fio.*
+
+![BitDogLab conectando ao servidor TCP](docs/evidencias_novas/placa_01_conectando_wifi.webp)
 
 *Depois do Wi-Fi, a placa abre a conexão TCP com o servidor central.*
 
 ![BitDogLab autenticada pelo NetSonda](docs/evidencias_novas/placa_03_autenticada.jpeg)
 
-*O servidor autentica a sonda `BITDOG-01` e devolve seu identificador interno.*
-
-![BitDogLab monitorando cinco alvos em operação normal](docs/evidencias_novas/placa_04_operacao_normal.webp)
-
-*Em operação normal, o OLED indica um dos cinco alvos e as cinco posições verdes correspondem aos cinco serviços monitorados.*
+*O servidor autentica a sonda `BITDOG-01` e devolve o identificador interno 2.*
 
 ### Reconexão
 
@@ -333,6 +333,21 @@ Uma cópia consistente do banco foi criada com a função de backup do SQLite e 
 ![Consulta das duas sondas e suas quantidades de alvos](docs/evidencias_novas/banco/db_02_sondas.webp)
 
 *Consulta SQL que comprova a BitDogLab física e o simulador ativos simultaneamente, com cinco e quatro alvos ativos.*
+
+#### Registros produzidos pelo LAB1
+
+O `LAB1` não representa uma segunda placa física. Ele é o simulador utilizado como segunda conexão simultânea para comprovar que o servidor TCP concorrente atende mais de um cliente ao mesmo tempo. Suas medições são persistidas normalmente e permanecem separadas das medições da `BITDOG-01` por meio do `sonda_id`.
+
+Os quatro alvos do simulador são:
+
+- `Página HTTP local`, testada por HTTP;
+- `Resolução DNS local`, testada por DNS;
+- `Servidor HTTP local`, testado por conexão TCP;
+- `Servidor TCP NetSonda`, testado por conexão TCP.
+
+![Medições dos quatro alvos do simulador LAB1](docs/evidencias_novas/banco/db_08_lab1_medicoes.png)
+
+*O banco registra separadamente as quatro medições do ciclo do `LAB1`, incluindo instante, resultado, latência, código de resposta e detalhe. Na evidência, os quatro alvos retornaram sucesso.*
 
 ![Consulta dos alvos ativos e removidos](docs/evidencias_novas/banco/db_03_alvos.webp)
 
