@@ -4,6 +4,8 @@ Sistema distribuído de monitoramento de serviços de rede desenvolvido como pro
 
 O NetSonda utiliza uma placa BitDogLab V6.3 como sonda física para testar serviços TCP, DNS e HTTP. Os resultados são enviados para um servidor central, armazenados em SQLite e disponibilizados por API REST, painel WebSocket, bot do Telegram e relatórios CSV.
 
+![Arquitetura do NetSonda](docs/arquitetura_netsonda.png)
+
 ## Autoria
 
 Projeto individual desenvolvido por:
@@ -47,6 +49,8 @@ flowchart TD
     C --> E["Servidor WebSocket<br>porta 8765"]
     D --> F["Bot Telegram<br>long polling"]
     D --> G["Relatório CSV<br>últimas 24 horas"]
+    D --> J["Descoberta de serviços<br>consulta /api/status"]
+    D --> K["SOAP/XML<br>/soap/status"]
     E --> H["Painel web<br>porta 8000"]
     B --> I["Alertas Telegram<br>queda e retorno"]
 ```
@@ -66,6 +70,8 @@ flowchart TD
 | Módulo de alertas | Servidor TCP | Envia mensagens de queda e retorno | Avisar os administradores sem necessidade de consulta |
 | Monitor de comunicação | Thread do servidor TCP | Verifica se as sondas continuam enviando medições | Detectar placas desligadas ou desconectadas |
 | Relatório de 24 horas | Script executado pelo computador | Consulta a API e gera CSV | Produzir um resumo periódico de disponibilidade |
+| Descoberta de serviços | Script executado pelo computador | Varre uma faixa IPv4 privada e consulta `/api/status` | Sugerir alvos ainda não cadastrados sem alterar o banco |
+| Serviço SOAP/XML | API Flask | Representa o status em envelope SOAP 1.2 | Demonstrar interoperabilidade com clientes baseados em XML |
 | Inicializador | Computador central | Inicia os serviços em processos separados | Simplificar a execução do sistema |
 | Testes automatizados | Desenvolvedor, professor ou integração contínua | Verificam os componentes isoladamente | Detectar regressões durante o desenvolvimento |
 
@@ -137,6 +143,13 @@ A placa utiliza seus componentes físicos para representar o estado do monitoram
 - o buzzer é acionado quando uma nova transição de funcionamento para falha é detectada;
 - o botão A silencia o alarme sonoro;
 - a matriz continua indicando visualmente a falha mesmo depois que o alarme é silenciado.
+- o OLED mostra nome, estado e latência do alvo selecionado;
+- o joystick percorre os alvos nos dois sentidos;
+- um movimento mantido no joystick produz somente uma troca até ele voltar ao centro.
+
+![BitDogLab com um alvo indicado em vermelho na matriz](docs/evidencias/placa_indicacao_falha.webp)
+
+*Evidência física: a matriz mantém o alvo com falha em vermelho, enquanto os demais permanecem verdes. O buzzer pode ser silenciado pelo botão A sem apagar a indicação visual do incidente.*
 
 ### Reconexão
 
@@ -164,6 +177,7 @@ A sonda física `BITDOG-01` foi validada com os seguintes alvos:
 | API REST NetSonda | TCP | Verificar se a porta 5000 está acessível |
 | Resolução DNS externa | DNS | Verificar a resolução de um domínio externo |
 | Status HTTP NetSonda | HTTP | Consultar a rota `/api/status` da API |
+| painel | TCP | Verificar a porta 8000 do painel web |
 
 ---
 
@@ -190,6 +204,25 @@ Sua responsabilidade é:
 - manter o monitor de comunicação das sondas.
 
 O uso de threads impede que uma sonda bloqueie o atendimento das outras.
+
+### Demonstração com duas conexões simultâneas
+
+O requisito de concorrência foi validado com:
+
+- `BITDOG-01`: BitDogLab V6.3 física, com 5 alvos;
+- `LAB1`: simulador, com 4 alvos.
+
+As duas sondas permaneceram conectadas simultaneamente à porta 5555, totalizando 9 alvos online. O simulador é permitido pelo enunciado como segunda conexão para a demonstração do servidor concorrente; ele não é apresentado como uma segunda placa real.
+
+![Painel com a BitDogLab física e o simulador online](docs/evidencias/painel_duas_sondas.webp)
+
+No painel, cada sonda possui seu próprio resumo. As medições são vinculadas ao respectivo `sonda_id`, impedindo que os resultados de uma conexão sejam atribuídos à outra.
+
+O teste automatizado específico pode ser executado com:
+
+```powershell
+python -m unittest tests.test_servidor_tcp.TestServidorTCP.test_atende_duas_sondas_simultaneamente -v
+```
 
 O servidor pode ser iniciado isoladamente com:
 
@@ -255,6 +288,7 @@ Principais tabelas:
 | `incidentes` | Quedas e retornos dos alvos |
 | `incidentes_sondas` | Perdas e restabelecimentos de comunicação das sondas |
 | `comandos_bot` | Auditoria dos comandos recebidos pelo bot |
+| `comandos_sondas` | Fila persistente de comandos remotos destinados às sondas |
 
 O banco ativa chaves estrangeiras e possui restrições para impedir:
 
@@ -357,6 +391,10 @@ Os alertas são disparados quando ocorre:
 
 O envio é realizado por requisições HTTPS à Bot API do Telegram.
 
+![Alerta de serviço restabelecido recebido no Telegram](docs/evidencias/alerta_retorno_telegram.webp)
+
+*Evidência do ciclo completo do incidente: o Telegram informa sonda, alvo, tipo, início, retorno, duração e identificador do incidente encerrado.*
+
 ---
 
 ## Bot do Telegram
@@ -387,6 +425,14 @@ Como a conexão é iniciada pelo computador, o bot funciona atrás de NAT sem ex
 | `/status` | Mostra o estado atual dos alvos |
 | `/historico` | Mostra os incidentes mais recentes |
 | `/historico N` | Define a quantidade de incidentes, respeitando o limite do sistema |
+| `/historico TIPO [N]` | Filtra incidentes por `tcp`, `dns` ou `http` |
+| `/disponibilidade DIAS` | Consulta a disponibilidade do período |
+| `/sondas` | Lista as sondas e seus estados de comunicação |
+| `/alvo add NOME HOST:PORTA [SONDA]` | Enfileira o cadastro de um alvo TCP |
+| `/alvo del NOME [SONDA]` | Enfileira a remoção de um alvo |
+| `/intervalo SEGUNDOS [SONDA]` | Altera o intervalo de testes |
+| `/testar [SONDA]` | Solicita um novo ciclo imediatamente |
+| `/silenciar MINUTOS [SONDA]` | Silencia remotamente o buzzer pelo período informado |
 
 O bot somente responde aos IDs configurados como autorizados.
 
@@ -397,6 +443,24 @@ python -m bot.bot
 ```
 
 O bot é iniciado separadamente do inicializador principal porque é uma interface opcional. O monitoramento da placa, o banco, a API e os alertas automáticos continuam funcionando sem o bot interativo.
+
+### Entrega dos comandos à placa
+
+O bot não acessa a placa diretamente. O fluxo é:
+
+1. o usuário autorizado envia o comando ao Telegram;
+2. o bot valida a sintaxe e chama a API REST;
+3. a API grava o comando em `comandos_sondas`;
+4. a placa solicita comandos pela conexão TCP autenticada;
+5. o servidor entrega o próximo comando pendente;
+6. a placa executa e devolve o resultado;
+7. o servidor registra conclusão, sucesso e mensagem final.
+
+Essa fila persiste mesmo se a placa estiver temporariamente desconectada.
+
+![Comandos remotos aceitos pelo bot e aguardando a placa](docs/evidencias/comandos_remotos_telegram.webp)
+
+*Evidência dos comandos remotos: o bot confirma o enfileiramento de `/alvo ...` e `/testar`, identifica a sonda e informa o ID persistido do comando.*
 
 ---
 
@@ -484,6 +548,22 @@ POST /api/auditoria/comandos
 
 Rota interna protegida pela chave da API.
 
+#### Comunicação das sondas
+
+```http
+GET /api/sondas
+```
+
+Lista identificador, descrição, estado, quantidade de alvos, última conexão, última medição e idade da medição.
+
+#### Comandos remotos
+
+```http
+POST /api/comandos/sondas
+```
+
+Rota protegida por `NETSONDA_API_KEY`, utilizada pelo bot para enfileirar comandos destinados às sondas.
+
 ### Início isolado
 
 ```powershell
@@ -491,6 +571,44 @@ python -m servidor.api
 ```
 
 O servidor exibido pelo Flask é adequado para desenvolvimento e demonstração acadêmica. Em uma implantação de produção, seria necessário utilizar um servidor WSGI apropriado.
+
+---
+
+## SOAP/XML equivalente ao status REST
+
+A rota adicional:
+
+```http
+GET /soap/status
+POST /soap/status
+```
+
+reutiliza `consultar_status()`, a mesma função chamada por `GET /api/status`. Assim, JSON e XML representam a mesma fotografia do sistema.
+
+| Característica | REST | SOAP/XML |
+|---|---|---|
+| Rota | `/api/status` | `/soap/status` |
+| Métodos | GET | GET e POST |
+| Tipo de conteúdo | `application/json` | `application/soap+xml` |
+| Estrutura | Objetos e listas JSON | `Envelope`, `Body` e `StatusResponse` |
+| Valor ausente | `null` | `xsi:nil="true"` |
+| Fonte dos dados | `consultar_status()` | `consultar_status()` |
+| Uso no projeto | Bot, scripts e integrações simples | Demonstração de interoperabilidade XML |
+
+Exemplo resumido:
+
+```xml
+<soap:Envelope xmlns:soap="http://www.w3.org/2003/05/soap-envelope">
+  <soap:Body>
+    <ns:StatusResponse xmlns:ns="https://netsonda.local/soap">
+      <ns:total>5</ns:total>
+      <ns:alvos>...</ns:alvos>
+    </ns:StatusResponse>
+  </soap:Body>
+</soap:Envelope>
+```
+
+A REST foi escolhida para os clientes internos por ser mais simples e leve. O SOAP/XML existe como interface equivalente para clientes que exigem XML estruturado.
 
 ---
 
@@ -525,6 +643,22 @@ Por padrão:
 - painel HTTP: porta 8000.
 
 O WebSocket evita que o usuário precise atualizar manualmente a página.
+
+### Gráfico de latência
+
+O painel possui um seletor de alvo e um gráfico SVG com as 30 medições mais recentes. O gráfico apresenta:
+
+- nome da sonda e do alvo;
+- latência em milissegundos;
+- pontos de sucesso e falha;
+- maior latência do período;
+- horários inicial e final da série.
+
+O histórico é incluído no snapshot WebSocket, portanto a troca de alvo não exige uma nova rota no navegador.
+
+![Gráfico de histórico de latência no painel](docs/evidencias/grafico_latencia.webp)
+
+*Evidência do painel em tempo real: o seletor identifica a sonda e o alvo, e o gráfico apresenta as 30 medições mais recentes, incluindo picos de latência.*
 
 ---
 
@@ -583,6 +717,38 @@ As instruções detalhadas estão em:
 ```text
 docs/agendamento_relatorio.md
 ```
+
+---
+
+## Descoberta de serviços na rede local
+
+O script:
+
+```text
+scripts/descobrir_alvos.py
+```
+
+varre portas TCP em uma faixa IPv4 privada autorizada. Depois consulta `GET /api/status` para retirar da lista os pares host/porta já monitorados.
+
+Ele não:
+
+- acessa o SQLite diretamente;
+- conversa diretamente com a placa;
+- altera o banco;
+- cadastra alvos automaticamente;
+- aceita redes públicas;
+- varre mais de 1.024 endereços por execução.
+
+Exemplo doméstico:
+
+```powershell
+python -m scripts.descobrir_alvos `
+    --rede "192.168.0.0/24" `
+    --api-url "http://127.0.0.1:5000" `
+    --sonda "BITDOG-01"
+```
+
+No IFRN, o script só pode ser usado na faixa de IPs do laboratório expressamente autorizada pelo professor ou pela equipe responsável.
 
 ---
 
@@ -673,6 +839,9 @@ NetSonda/
 │   └── netsonda.db
 ├── docs/
 │   ├── agendamento_relatorio.md
+│   ├── arquitetura_netsonda.png
+│   ├── evidencias/
+│   │   └── painel_duas_sondas.webp
 │   └── protocolo.md
 ├── painel/
 │   ├── app.js
@@ -690,6 +859,7 @@ NetSonda/
 ├── relatorios/
 ├── scripts/
 │   ├── cadastrar_sonda.py
+│   ├── descobrir_alvos.py
 │   ├── iniciar_netsonda.py
 │   └── relatorio_24h.py
 ├── servidor/
@@ -697,6 +867,7 @@ NetSonda/
 │   ├── api.py
 │   ├── auditoria.py
 │   ├── banco.py
+│   ├── comandos_sondas.py
 │   ├── comunicacao_sondas.py
 │   ├── incidentes.py
 │   ├── protocolo.py
@@ -891,6 +1062,17 @@ O firmware principal precisa ser salvo na placa com o nome:
 main.py
 ```
 
+### OLED e joystick
+
+Após cada ciclo, o OLED mostra:
+
+- posição do alvo na lista;
+- nome do alvo;
+- estado `ONLINE` ou `FALHA`;
+- latência em milissegundos.
+
+O joystick seleciona o alvo anterior ou seguinte. A navegação é circular e exige que o eixo retorne ao centro antes de aceitar outro movimento, evitando saltos involuntários.
+
 ---
 
 ## Portas utilizadas
@@ -901,6 +1083,7 @@ main.py
 | 5000 | HTTP | API REST |
 | 8765 | WebSocket | Atualizações do painel |
 | 8000 | HTTP | Arquivos estáticos do painel |
+| 8080 | HTTP | Serviço descartável sugerido para a demonstração de queda |
 
 O Firewall do Windows precisa permitir o acesso necessário na rede privada.
 
@@ -931,6 +1114,39 @@ Se a placa estivesse em outra rede, seria necessário disponibilizar o servidor 
 - encaminhamento de porta com proteção adicional.
 
 Não é recomendado expor diretamente as portas do projeto na internet sem autenticação adicional, criptografia e regras de firewall.
+
+---
+
+## Adaptação para a rede do IFRN
+
+Os endereços `192.168.0.168`, `192.168.0.199` e a faixa `192.168.0.0/24` pertencem ao ambiente doméstico de desenvolvimento. Eles não são valores permanentes do projeto.
+
+No laboratório é necessário obter ou confirmar:
+
+1. SSID destinado à BitDogLab;
+2. credencial compatível com o Pico W;
+3. IPv4 do computador servidor;
+4. faixa CIDR autorizada para descoberta;
+5. serviços do laboratório que podem ser monitorados;
+6. possibilidade de comunicação entre a placa e o computador;
+7. regras locais de firewall.
+
+Depois, devem ser atualizados no `config.py` da placa:
+
+- SSID e senha;
+- endereço do servidor TCP;
+- endereços dos alvos;
+- nomes DNS autorizados.
+
+O bot continua sem precisar de IP público ou porta de entrada, pois usa long polling e inicia conexões de saída para o Telegram. Essa afirmação não elimina a necessidade de permitir, na rede local, que a placa alcance a porta TCP 5555 do computador.
+
+Para uma demonstração controlada, pode ser iniciado no PC do laboratório:
+
+```powershell
+python -m http.server 8080 --bind 0.0.0.0
+```
+
+Esse serviço pode ser encerrado e reiniciado sem derrubar o servidor central, permitindo mostrar o ciclo queda, alerta, incidente e retorno.
 
 ---
 
@@ -974,7 +1190,7 @@ python -m unittest discover -s tests -v
 Durante o desenvolvimento, a suíte alcançou:
 
 ```text
-99 testes executados com sucesso
+128 testes executados com sucesso
 ```
 
 Os testes verificam, entre outros pontos:
@@ -997,6 +1213,11 @@ Os testes verificam, entre outros pontos:
 - WebSocket;
 - inicializador dos serviços;
 - bot do Telegram.
+- SOAP/XML equivalente à REST;
+- comandos remotos e fila persistente;
+- OLED e joystick;
+- gráfico de latência;
+- descoberta de serviços pela API REST.
 
 Os testes utilizam bancos temporários, objetos simulados e mocks para evitar:
 
@@ -1029,6 +1250,10 @@ Além dos testes automatizados no computador, foram realizados testes reais na B
 - silenciamento do buzzer;
 - reconexão depois da indisponibilidade;
 - inicialização automática pelo `main.py`.
+- seleção de alvos pelo joystick;
+- nome, estado e latência no OLED;
+- execução simultânea da placa física e do simulador;
+- nove alvos online distribuídos entre duas conexões TCP.
 
 Os testes físicos são importantes porque os testes automatizados do computador não substituem a validação dos componentes eletrônicos e da rede sem fio.
 
@@ -1098,6 +1323,20 @@ python -m unittest discover -s tests -v
 | Script de automação | Relatório das últimas 24 horas em CSV |
 | Segurança e organização | Segredos fora do código, token por placa, hash, validações e documentação |
 
+### Extras implementados
+
+| Extra | Pontos previstos | Evidência |
+|---|---:|---|
+| Painel em tempo real por WebSocket | 0,50 | Snapshot periódico e atualização automática do navegador |
+| Comandos remotos entregues à placa por TCP | 0,50 | `/alvo`, `/intervalo`, `/testar` e `/silenciar` com fila persistente |
+| OLED com nome e latência selecionados pelo joystick | 0,25 | Validação física e testes automatizados |
+| SOAP/XML equivalente a `/api/status` | 0,25 | `/soap/status`, SOAP 1.2 e comparação com REST |
+| Descoberta de serviços | 0,25 | Varredura privada, consulta à API e sugestões sem cadastro automático |
+| Gráfico de latência por alvo | 0,25 | Série das últimas 30 medições no painel |
+| **Total considerado** | **2,00** | O regulamento limita o bônus total a 2,0 |
+
+O extra de duas placas reais não foi escolhido. A concorrência obrigatória foi demonstrada, conforme permitido no enunciado, com uma BitDogLab física e o simulador.
+
 ---
 
 ## Declaração de uso de inteligência artificial
@@ -1127,6 +1366,10 @@ O ChatGPT/Codex é um sistema baseado em um modelo de linguagem generativo. Suas
 - não substitui a validação prática;
 - depende das informações, arquivos e resultados apresentados durante a interação;
 - exige revisão humana antes da aplicação das sugestões.
+- consegue analisar arquivos e relacionar requisitos com código;
+- auxilia na criação de testes e documentação;
+- não possui acesso autônomo à placa ou à rede física;
+- não substitui a execução dos testes nem a observação do hardware.
 
 A ferramenta não é considerada autora independente do projeto.
 
@@ -1169,5 +1412,12 @@ O NetSonda possui uma implementação funcional integrada com:
 - servidor WebSocket;
 - inicializador dos serviços;
 - testes automatizados.
+- comandos remotos para as sondas;
+- OLED navegável por joystick;
+- SOAP/XML;
+- descoberta de serviços;
+- gráfico de latência;
+- demonstração simultânea da placa física e do simulador;
+- 128 testes automatizados aprovados.
 
 O sistema foi validado tanto por testes automatizados quanto por testes reais com a placa física.
