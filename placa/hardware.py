@@ -693,6 +693,10 @@ class HardwareNetSonda:
         quantidade_ok = 0
         quantidade_falha = 0
 
+        # Limpa posições de alvos removidos antes de redesenhar a matriz.
+        for indice in range(QUANTIDADE_LEDS_MATRIZ):
+            self.matriz[indice] = COR_APAGADA
+
         for indice in range(self.quantidade_alvos):
             if indice >= len(resultados):
                 self.matriz[indice] = COR_AMARELA
