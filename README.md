@@ -1,6 +1,6 @@
 # NetSonda
 
-Sistema distribuído de monitoramento de serviços de rede desenvolvido como projeto da disciplina de Redes de Computadores do IFRN — Campus Natal-Central.
+Sistema distribuído de monitoramento de serviços de rede desenvolvido como projeto da disciplina de Redes de Computadores do Instituto Federal de Educação, Ciência e Tecnologia do Rio Grande do Norte (IFRN) — Campus Natal-Central.
 
 O NetSonda utiliza uma placa BitDogLab V6.3 como sonda física para testar serviços TCP, DNS e HTTP. Os resultados são enviados para um servidor central, armazenados em SQLite e disponibilizados por API REST, painel WebSocket, bot do Telegram e relatórios CSV.
 
@@ -137,6 +137,7 @@ Esse teste confirma tanto a conectividade TCP quanto o funcionamento da aplicaç
 
 A placa utiliza seus componentes físicos para representar o estado do monitoramento:
 
+- cada alvo ativo ocupa exatamente uma posição na matriz, inclusive quando está em falha;
 - LEDs verdes indicam alvos funcionando;
 - LEDs vermelhos indicam alvos com falha;
 - o LED RGB representa o estado geral;
@@ -147,9 +148,27 @@ A placa utiliza seus componentes físicos para representar o estado do monitoram
 - o joystick percorre os alvos nos dois sentidos;
 - um movimento mantido no joystick produz somente uma troca até ele voltar ao centro.
 
-![BitDogLab com um alvo indicado em vermelho na matriz](docs/evidencias/placa_indicacao_falha.webp)
+Cada alvo ativo permanece representado na matriz durante todo o monitoramento. Uma falha não reduz a quantidade de alvos: ela altera somente a cor da posição correspondente. Para evitar ambiguidade, a documentação utiliza abaixo uma evidência de operação normal, na qual a quantidade mostrada no OLED coincide com as posições ativas na matriz.
 
-*Evidência física: a matriz mantém o alvo com falha em vermelho, enquanto os demais permanecem verdes. O buzzer pode ser silenciado pelo botão A sem apagar a indicação visual do incidente.*
+### Sequência observada na placa
+
+As etapas de inicialização e operação foram registradas diretamente na BitDogLab, sem depender do Thonny para manter o firmware em execução.
+
+![BitDogLab conectando ao Wi-Fi](docs/evidencias_novas/placa_01_conectando_wifi.webp)
+
+*A placa inicia o firmware e estabelece a conexão com a rede sem fio.*
+
+![BitDogLab conectando ao servidor](docs/evidencias_novas/placa_02_conectando_servidor.webp)
+
+*Depois do Wi-Fi, a placa abre a conexão TCP com o servidor central.*
+
+![BitDogLab autenticada pelo NetSonda](docs/evidencias_novas/placa_03_autenticada.jpeg)
+
+*O servidor autentica a sonda `BITDOG-01` e devolve seu identificador interno.*
+
+![BitDogLab monitorando cinco alvos em operação normal](docs/evidencias_novas/placa_04_operacao_normal.webp)
+
+*Em operação normal, o OLED indica um dos cinco alvos e as cinco posições verdes correspondem aos cinco serviços monitorados.*
 
 ### Reconexão
 
@@ -214,7 +233,9 @@ O requisito de concorrência foi validado com:
 
 As duas sondas permaneceram conectadas simultaneamente à porta 5555, totalizando 9 alvos online. O simulador é permitido pelo enunciado como segunda conexão para a demonstração do servidor concorrente; ele não é apresentado como uma segunda placa real.
 
-![Painel com a BitDogLab física e o simulador online](docs/evidencias/painel_duas_sondas.webp)
+![Painel atualizado com a BitDogLab física e o simulador online](docs/evidencias_novas/painel_resumo_duas_sondas.webp)
+
+*O painel apresenta simultaneamente a BitDogLab física e o simulador, com cinco e quatro alvos online, respectivamente.*
 
 No painel, cada sonda possui seu próprio resumo. As medições são vinculadas ao respectivo `sonda_id`, impedindo que os resultados de uma conexão sejam atribuídos à outra.
 
@@ -297,6 +318,42 @@ O banco ativa chaves estrangeiras e possui restrições para impedir:
 - mais de um incidente aberto para o mesmo alvo;
 - uso de token em texto puro.
 
+### Evidências do banco populado
+
+Uma cópia consistente do banco foi criada com a função de backup do SQLite e validada com `PRAGMA integrity_check`. Os prints abaixo omitem valores sensíveis, como `token_hash`, `chat_id` e credenciais.
+
+![Validação do banco SQLite pela linha de comando](docs/evidencias_novas/banco/db_00_validacao_terminal.webp)
+
+*A consulta executada no terminal confirma a integridade do arquivo e apresenta as quantidades de registros persistidos em cada tabela funcional.*
+
+![Estrutura do banco SQLite no DB Browser for SQLite](docs/evidencias_novas/banco/db_01_estrutura.png)
+
+*Estrutura persistente do NetSonda, com tabelas para sondas, alvos, medições, incidentes, comunicação e comandos.*
+
+![Consulta das duas sondas e suas quantidades de alvos](docs/evidencias_novas/banco/db_02_sondas.webp)
+
+*Consulta SQL que comprova a BitDogLab física e o simulador ativos simultaneamente, com cinco e quatro alvos ativos.*
+
+![Consulta dos alvos ativos e removidos](docs/evidencias_novas/banco/db_03_alvos.webp)
+
+*O alvo `web` permanece no histórico como removido, enquanto somente os nove alvos ativos integram o monitoramento atual.*
+
+![Consulta dos comandos remotos processados](docs/evidencias_novas/banco/db_04_comandos.png)
+
+*A fila persistente registra criação, entrega, conclusão e resultado dos comandos de adição e remoção executados pela placa.*
+
+![Consulta dos incidentes dos alvos](docs/evidencias_novas/banco/db_05_incidentes.png)
+
+*Os incidentes armazenam início, fim, duração e motivo, incluindo timeout TCP e falha transitória de resolução DNS.*
+
+![Consulta das medições mais recentes](docs/evidencias_novas/banco/db_06_medicoes.png)
+
+*As medições relacionam sonda e alvo e armazenam instante, sucesso, latência, código de resposta e detalhe técnico.*
+
+![Consulta das perdas de comunicação das sondas](docs/evidencias_novas/banco/db_07_incidentes_sondas.png)
+
+*As interrupções de comunicação também são persistidas, permitindo comprovar o início da perda e o posterior restabelecimento.*
+
 ---
 
 ## Controle de incidentes
@@ -348,6 +405,18 @@ A API também informa a idade da medição mais recente e pode classificar os al
 - `desconhecido`;
 - `sem_comunicacao`.
 
+![Painel com a BitDogLab sem comunicação e o simulador ainda online](docs/evidencias_novas/painel_sonda_sem_comunicacao.webp)
+
+*Com a alimentação da BitDogLab interrompida, seus cinco alvos passam para `SEM COMUNICAÇÃO`, enquanto a conexão concorrente do simulador permanece online.*
+
+![Histórico das perdas de comunicação das sondas](docs/evidencias_novas/perdas_comunicacao_sondas.png)
+
+*O painel registra última medição, início da perda, restabelecimento, duração e motivo de cada interrupção.*
+
+![BitDogLab desligada para o teste de perda de comunicação](docs/evidencias_novas/placa_06_sem_alimentacao.webp)
+
+*A interrupção física da alimentação foi utilizada para demonstrar a detecção real da ausência de medições.*
+
 ### Limitação importante
 
 O monitor de comunicação é uma thread interna do processo `servidor.servidor_tcp`.
@@ -389,11 +458,7 @@ Os alertas são disparados quando ocorre:
 - perda de comunicação de uma sonda;
 - restabelecimento da comunicação de uma sonda.
 
-O envio é realizado por requisições HTTPS à Bot API do Telegram.
-
-![Alerta de serviço restabelecido recebido no Telegram](docs/evidencias/alerta_retorno_telegram.webp)
-
-*Evidência do ciclo completo do incidente: o Telegram informa sonda, alvo, tipo, início, retorno, duração e identificador do incidente encerrado.*
+O envio é realizado por requisições HTTPS à Bot API do Telegram. As evidências utilizadas na documentação preservam somente as mensagens necessárias à demonstração e omitem conversas, identificadores e códigos de acesso.
 
 ---
 
@@ -458,9 +523,9 @@ O bot não acessa a placa diretamente. O fluxo é:
 
 Essa fila persiste mesmo se a placa estiver temporariamente desconectada.
 
-![Comandos remotos aceitos pelo bot e aguardando a placa](docs/evidencias/comandos_remotos_telegram.webp)
+![Comando remoto de inclusão de alvo e alerta de queda no Telegram](docs/evidencias_novas/comando_alvo_web_telegram.webp)
 
-*Evidência dos comandos remotos: o bot confirma o enfileiramento de `/alvo ...` e `/testar`, identifica a sonda e informa o ID persistido do comando.*
+*Evidência do fluxo remoto: o bot confirma o enfileiramento do comando, a placa passa a testar o alvo e o sistema envia o alerta quando o endereço configurado não responde dentro do limite.*
 
 ---
 
@@ -656,9 +721,17 @@ O painel possui um seletor de alvo e um gráfico SVG com as 30 medições mais r
 
 O histórico é incluído no snapshot WebSocket, portanto a troca de alvo não exige uma nova rota no navegador.
 
-![Gráfico de histórico de latência no painel](docs/evidencias/grafico_latencia.webp)
+![Gráfico do alvo web durante a falha e após o restabelecimento](docs/evidencias_novas/comando_web_grafico_queda_retorno.webp)
 
-*Evidência do painel em tempo real: o seletor identifica a sonda e o alvo, e o gráfico apresenta as 30 medições mais recentes, incluindo picos de latência.*
+*Evidência do ciclo completo: os pontos vermelhos próximos de cinco segundos representam os timeouts de `10.28.0.10:80`; depois da atualização para o endereço alcançável `192.168.0.168:8000`, os pontos passam a verdes e apresentam baixa latência.*
+
+![Painel após o restabelecimento do alvo web](docs/evidencias_novas/comando_web_retorno_online.webp)
+
+*Depois da correção do endereço, a BitDogLab apresenta seis alvos online e o serviço `web` volta a responder.*
+
+![Incidente do alvo web encerrado automaticamente](docs/evidencias_novas/comando_web_incidente_encerrado.png)
+
+*O incidente permanece registrado com início, fim, duração e motivo, mesmo depois do restabelecimento automático.*
 
 ---
 
