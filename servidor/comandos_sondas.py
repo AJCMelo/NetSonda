@@ -32,6 +32,21 @@ def _agora_iso() -> str:
 
     return datetime.now(timezone.utc).isoformat()
 
+def _converter_instante_utc(instante: str) -> datetime:
+    """Converte um instante ISO 8601 para UTC."""
+
+    convertido = datetime.fromisoformat(
+        instante.replace("Z", "+00:00")
+    )
+
+    if convertido.tzinfo is None:
+        convertido = convertido.replace(
+            tzinfo=timezone.utc
+        )
+
+    return convertido.astimezone(
+        timezone.utc
+    )
 
 def listar_sondas(
     caminho_banco: str | Path | None = None,
@@ -254,62 +269,177 @@ def concluir_comando(
     resultado: str,
     caminho_banco: str | Path | None = None,
 ) -> None:
-    """Registra a confirmação enviada pela sonda."""
+    """Registra a confirmação enviada pela sonda.
 
-    if not isinstance(comando_id, int) or isinstance(comando_id, bool):
-        raise ValueError("O ID do comando deve ser inteiro.")
+    Quando uma remoção de alvo é concluída com sucesso, qualquer
+    incidente aberto para esse alvo é encerrado administrativamente
+    antes de sua desativação.
 
-    if not isinstance(sucesso, bool):
-        raise ValueError("O resultado do comando deve ser booleano.")
+    A confirmação do comando, o fechamento do incidente e a
+    desativação do alvo são realizados na mesma transação.
+    """
 
-    if not isinstance(resultado, str):
-        raise ValueError("A descrição do resultado deve ser texto.")
-
-    with closing(conectar(caminho_banco)) as conexao:
-        comando = conexao.execute(
-            """
-            SELECT tipo, parametros_json
-            FROM comandos_sondas
-            WHERE id = ? AND sonda_id = ?
-            """,
-            (comando_id, sonda_id),
-        ).fetchone()
-
-        if comando is None:
-            raise ValueError("Comando não encontrado.")
-
-        cursor = conexao.execute(
-            """
-            UPDATE comandos_sondas
-            SET concluido_em = ?, sucesso = ?, resultado = ?
-            WHERE id = ?
-              AND sonda_id = ?
-              AND concluido_em IS NULL
-            """,
-            (
-                _agora_iso(),
-                1 if sucesso else 0,
-                resultado.strip()[:1000],
-                comando_id,
-                sonda_id,
-            ),
+    if (
+        not isinstance(comando_id, int)
+        or isinstance(comando_id, bool)
+    ):
+        raise ValueError(
+            "O ID do comando deve ser inteiro."
         )
 
-        if cursor.rowcount != 1:
-            raise ValueError("Comando não encontrado ou já concluído.")
+    if not isinstance(sucesso, bool):
+        raise ValueError(
+            "O resultado do comando deve ser booleano."
+        )
 
-        if sucesso and comando["tipo"] == "alvo_del":
-            parametros = json.loads(comando["parametros_json"])
-            nome = str(parametros.get("nome", "")).strip()
+    if not isinstance(resultado, str):
+        raise ValueError(
+            "A descrição do resultado deve ser texto."
+        )
 
+    with closing(
+        conectar(caminho_banco)
+    ) as conexao:
+        try:
+            # Bloqueia a escrita concorrente durante a alteração.
+            # Assim, confirmação, fechamento e desativação são
+            # confirmados juntos ou desfeitos juntos.
             conexao.execute(
-                """
-                UPDATE alvos
-                SET ativo = 0
-                WHERE sonda_id = ?
-                  AND nome = ? COLLATE NOCASE
-                """,
-                (sonda_id, nome),
+                "BEGIN IMMEDIATE"
             )
 
-        conexao.commit()
+            comando = conexao.execute(
+                """
+                SELECT
+                    tipo,
+                    parametros_json
+                FROM comandos_sondas
+                WHERE id = ?
+                  AND sonda_id = ?
+                """,
+                (
+                    comando_id,
+                    sonda_id,
+                ),
+            ).fetchone()
+
+            if comando is None:
+                raise ValueError(
+                    "Comando não encontrado."
+                )
+
+            concluido_em = _agora_iso()
+
+            cursor = conexao.execute(
+                """
+                UPDATE comandos_sondas
+                SET concluido_em = ?,
+                    sucesso = ?,
+                    resultado = ?
+                WHERE id = ?
+                  AND sonda_id = ?
+                  AND concluido_em IS NULL
+                """,
+                (
+                    concluido_em,
+                    1 if sucesso else 0,
+                    resultado.strip()[:1000],
+                    comando_id,
+                    sonda_id,
+                ),
+            )
+
+            if cursor.rowcount != 1:
+                raise ValueError(
+                    "Comando não encontrado ou já concluído."
+                )
+
+            if (
+                sucesso
+                and comando["tipo"] == "alvo_del"
+            ):
+                parametros = json.loads(
+                    comando["parametros_json"]
+                )
+
+                nome = str(
+                    parametros.get("nome", "")
+                ).strip()
+
+                alvo = conexao.execute(
+                    """
+                    SELECT id
+                    FROM alvos
+                    WHERE sonda_id = ?
+                      AND nome = ? COLLATE NOCASE
+                    LIMIT 1
+                    """,
+                    (
+                        sonda_id,
+                        nome,
+                    ),
+                ).fetchone()
+
+                if alvo is not None:
+                    incidente = conexao.execute(
+                        """
+                        SELECT
+                            id,
+                            inicio
+                        FROM incidentes
+                        WHERE alvo_id = ?
+                          AND fim IS NULL
+                        LIMIT 1
+                        """,
+                        (
+                            alvo["id"],
+                        ),
+                    ).fetchone()
+
+                    if incidente is not None:
+                        inicio = _converter_instante_utc(
+                            incidente["inicio"]
+                        )
+
+                        fim = _converter_instante_utc(
+                            concluido_em
+                        )
+
+                        duracao = max(
+                            0.0,
+                            (
+                                fim - inicio
+                            ).total_seconds(),
+                        )
+
+                        conexao.execute(
+                            """
+                            UPDATE incidentes
+                            SET fim = ?,
+                                duracao_segundos = ?
+                            WHERE id = ?
+                              AND fim IS NULL
+                            """,
+                            (
+                                concluido_em,
+                                duracao,
+                                incidente["id"],
+                            ),
+                        )
+
+                    conexao.execute(
+                        """
+                        UPDATE alvos
+                        SET ativo = 0
+                        WHERE id = ?
+                        """,
+                        (
+                            alvo["id"],
+                        ),
+                    )
+
+            conexao.commit()
+
+        except Exception:
+            conexao.rollback()
+            raise

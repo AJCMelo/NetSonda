@@ -105,6 +105,115 @@ class TestComandosSondas(unittest.TestCase):
 
         self.assertEqual(ativo, 0)
 
+    def test_remocao_concluida_encerra_incidente_aberto(self):
+        with closing(conectar(self.banco)) as conexao:
+            conexao.execute(
+                """
+                INSERT INTO incidentes (
+                    sonda_id,
+                    alvo_id,
+                    inicio,
+                    motivo
+                )
+                VALUES (
+                    ?,
+                    1,
+                    '2026-12-17T12:00:00+00:00',
+                    'Falha TCP: [Errno 110] ETIMEDOUT'
+                )
+                """,
+                (self.sonda_id,),
+            )
+            conexao.commit()
+
+        criado = enfileirar_comando(
+            tipo="alvo_del",
+            parametros={"nome": "Servidor"},
+            caminho_banco=self.banco,
+        )
+        obter_proximo_comando(
+            self.sonda_id,
+            caminho_banco=self.banco,
+        )
+        concluir_comando(
+            self.sonda_id,
+            criado["comando_id"],
+            True,
+            "Removido.",
+            caminho_banco=self.banco,
+        )
+
+        with closing(conectar(self.banco)) as conexao:
+            alvo = conexao.execute(
+                "SELECT ativo FROM alvos WHERE nome = 'Servidor'"
+            ).fetchone()
+            incidente = conexao.execute(
+                """
+                SELECT fim, duracao_segundos
+                FROM incidentes
+                WHERE alvo_id = 1
+                """
+            ).fetchone()
+
+        self.assertEqual(alvo["ativo"], 0)
+        self.assertIsNotNone(incidente["fim"])
+        self.assertIsNotNone(incidente["duracao_segundos"])
+        self.assertGreaterEqual(incidente["duracao_segundos"], 0)
+
+    def test_remocao_com_falha_nao_desativa_nem_encerra_incidente(self):
+        with closing(conectar(self.banco)) as conexao:
+            conexao.execute(
+                """
+                INSERT INTO incidentes (
+                    sonda_id,
+                    alvo_id,
+                    inicio,
+                    motivo
+                )
+                VALUES (
+                    ?,
+                    1,
+                    '2026-12-17T12:00:00+00:00',
+                    'Falha TCP: [Errno 110] ETIMEDOUT'
+                )
+                """,
+                (self.sonda_id,),
+            )
+            conexao.commit()
+
+        criado = enfileirar_comando(
+            tipo="alvo_del",
+            parametros={"nome": "Servidor"},
+            caminho_banco=self.banco,
+        )
+        obter_proximo_comando(
+            self.sonda_id,
+            caminho_banco=self.banco,
+        )
+        concluir_comando(
+            self.sonda_id,
+            criado["comando_id"],
+            False,
+            "Falha ao remover.",
+            caminho_banco=self.banco,
+        )
+
+        with closing(conectar(self.banco)) as conexao:
+            alvo = conexao.execute(
+                "SELECT ativo FROM alvos WHERE nome = 'Servidor'"
+            ).fetchone()
+            incidente = conexao.execute(
+                """
+                SELECT fim, duracao_segundos
+                FROM incidentes
+                WHERE alvo_id = 1
+                """
+            ).fetchone()
+
+        self.assertEqual(alvo["ativo"], 1)
+        self.assertIsNone(incidente["fim"])
+        self.assertIsNone(incidente["duracao_segundos"])
+
 
 if __name__ == "__main__":
     unittest.main()
